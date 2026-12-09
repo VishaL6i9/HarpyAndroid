@@ -139,6 +139,25 @@ Or build and install in one step:
 ./gradlew installCtosDebug
 ```
 
+#### Windows 11 CLI Build (`harpy.exe`)
+
+Harpy's C++ networking engine also builds as a standalone Windows 11 x64 executable (`build/windows-x64/harpy.exe`).
+
+**Windows Requirements:**
+* Build: Visual Studio 2022 Build Tools (MSVC), CMake 3.22+, and Ninja.
+* Runtime: [Npcap](https://npcap.com/) installed (for Layer 2 capture and injection) and an elevated Administrator shell.
+
+Build `harpy.exe` via Gradle:
+```powershell
+.\gradlew.bat assembleWindowsExe
+```
+
+List network adapters and run commands:
+```powershell
+.\build\windows-x64\harpy.exe interfaces
+.\build\windows-x64\harpy.exe scan "Wi-Fi" 192.168.1.0 10
+```
+
 #### First Launch
 
 1. Grant the requested application permissions.
@@ -358,14 +377,15 @@ Harpy uses a combination of techniques for network operations:
 
 ### Privileged Helper Binary
 
-For process separation and stability, privileged operations are executed by a separate helper binary (`libharpy_root_helper.so`).
+For process separation and stability, privileged operations on Android are executed by a separate helper binary (`libharpy_root_helper.so`). On Windows 11, the same C++ engine compiles to `harpy.exe` using Winsock2, the Windows IP Helper API (`iphlpapi`), and dynamic Npcap (`wpcap.dll`) loading via `app/src/main/cpp/platform/`.
 
-The helper supports these command commands:
+The helper supports these commands:
+* `interfaces` (Windows): List available network adapters, IPs, MACs, and Npcap device paths.
 * `scan`: Network device discovery.
 * `mac`: MAC address resolution.
 * `block`: Device blocking via ARP spoofing.
-* `block_iptables_drop`: Device blocking via blackhole route.
-* `block_traffic_control`: Device rate limiting or blocking via traffic control.
+* `block_iptables_drop` (Linux/Android only): Device blocking via blackhole route (`ip route`).
+* `block_traffic_control` (Linux/Android only): Device rate limiting or blocking via `tc`.
 * `unblock`: Device unblocking.
 * `dns_spoof`: DNS query interception.
 * `dhcp_spoof`: DHCP request interception.
