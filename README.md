@@ -144,8 +144,8 @@ Or build and install in one step:
 Harpy's C++ networking engine also builds as a standalone Windows 11 x64 executable (`build/windows-x64/harpy.exe`).
 
 **Windows Requirements:**
-* Build: Visual Studio 2022 Build Tools (MSVC), CMake 3.22+, and Ninja.
-* Runtime: [Npcap](https://npcap.com/) installed (for Layer 2 capture and injection) and an elevated Administrator shell.
+* Build: Visual Studio 2022 Build Tools (MSVC), CMake 3.22+, and Ninja. No Npcap SDK is required at compile time (`wpcap.dll` is loaded dynamically).
+* Runtime: [Npcap](https://npcap.com/) installed (`C:\Windows\System32\Npcap\wpcap.dll`) and an elevated Administrator shell for raw packet injection and ports 53/67.
 
 Build `harpy.exe` via Gradle:
 ```powershell
@@ -442,6 +442,11 @@ Contributions are welcome. Please submit a Pull Request.
 * Verify the target device is on the same local network.
 * Verify the helper binary is installed.
 * Check logs for error messages.
+
+### Windows `harpy.exe` fails to load `wpcap.dll` or bind ports
+* Verify [Npcap](https://npcap.com/) is installed (`C:\Windows\System32\Npcap\wpcap.dll` and `Packet.dll` present) and the `npcap` service is running.
+* Run `harpy.exe` from an elevated Administrator PowerShell when binding UDP ports 53/67 or performing Layer 2 capture and injection.
+* Run `.\build\windows-x64\harpy.exe interfaces` to confirm the exact adapter name (for example `"Wi-Fi"`) before running `scan` or `block`.
 
 ### Build errors
 ```bash
