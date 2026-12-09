@@ -1,9 +1,8 @@
 #include "icmp_redirect.h"
-#include <android/log.h>
-#include <cstring>
-#include <thread>
-#include <mutex>
-#include <atomic>
+#include "platform/platform_compat.h"
+#ifdef _WIN32
+#include "platform/win_pcap_wrapper.h"
+#else
 #include <sys/socket.h>
 #include <sys/ioctl.h>
 #include <net/if.h>
@@ -15,16 +14,25 @@
 #include <arpa/inet.h>
 #include <unistd.h>
 #include <errno.h>
+#endif
+#include <cstring>
+#include <thread>
+#include <mutex>
+#include <atomic>
 
 #define LOG_TAG "ICMPRedirect"
-#define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#define LOGD(...) HARPY_LOGD(LOG_TAG, __VA_ARGS__)
+#define LOGE(...) HARPY_LOGE(LOG_TAG, __VA_ARGS__)
 
 // Global state
 static std::atomic<bool> g_icmp_active(false);
 static std::thread *g_icmp_thread = nullptr;
 static std::atomic<bool> g_icmp_stop(false);
+#ifdef _WIN32
+static harpy_pcap_t *g_icmp_pcap = nullptr;
+#else
 static int g_icmp_raw_sock = -1;
+#endif
 static ICMPRedirectTarget g_current_icmp_target;
 
 // Checksum for ICMP
@@ -122,6 +130,19 @@ static int send_icmp_redirect(int raw_sock, const char *iface,
     icmp->checksum = icmp_checksum((uint16_t *)icmp, icmp_total_len);
 
     // Send it
+#ifdef _WIN32
+    (void)raw_sock;
+    (void)iface;
+    if (g_icmp_pcap && win_pcap_send(g_icmp_pcap, buffer, total_len)) {
+        LOGD("  Sent ICMP Redirect: %s says gateway for %s is %s",
+             inet_ntoa(*(struct in_addr *)&router_ip),
+             inet_ntoa(*(struct in_addr *)&dest_ip),
+             inet_ntoa(*(struct in_addr *)&gateway_to_advertise));
+        return total_len;
+    }
+    LOGE("  Failed to send ICMP Redirect via Npcap");
+    return -1;
+#else
     struct sockaddr_ll dest;
     memset(&dest, 0, sizeof(dest));
     dest.sll_family = AF_PACKET;
@@ -141,12 +162,22 @@ static int send_icmp_redirect(int raw_sock, const char *iface,
     }
     LOGE("  Failed to send ICMP Redirect: %s", strerror(errno));
     return -1;
+#endif
 }
 
 // Main ICMP redirect thread
 static void icmp_redirect_thread_func() {
     LOGD("ICMP redirect thread starting on %s", g_current_icmp_target.interface_name.c_str());
 
+#ifdef _WIN32
+    std::string err;
+    g_icmp_pcap = win_pcap_open(g_current_icmp_target.interface_name.c_str(), nullptr, 10, &err);
+    if (!g_icmp_pcap) {
+        LOGE("Failed to open Npcap on %s: %s", g_current_icmp_target.interface_name.c_str(), err.c_str());
+        return;
+    }
+    int g_icmp_raw_sock = 0; // unused placeholder on Windows
+#else
     // Create raw socket
     g_icmp_raw_sock = socket(AF_PACKET, SOCK_RAW, htons(ETHERTYPE_IP));
     if (g_icmp_raw_sock < 0) {
@@ -164,14 +195,19 @@ static void icmp_redirect_thread_func() {
         g_icmp_raw_sock = -1;
         return;
     }
+#endif
 
     uint8_t client_mac[6];
     if (sscanf(g_current_icmp_target.client_mac.c_str(), "%hhx:%hhx:%hhx:%hhx:%hhx:%hhx",
                &client_mac[0], &client_mac[1], &client_mac[2],
                &client_mac[3], &client_mac[4], &client_mac[5]) != 6) {
         LOGE("Failed to parse client MAC");
+#ifdef _WIN32
+        if (g_icmp_pcap) { win_pcap_close(g_icmp_pcap); g_icmp_pcap = nullptr; }
+#else
         close(g_icmp_raw_sock);
         g_icmp_raw_sock = -1;
+#endif
         return;
     }
 
@@ -244,8 +280,15 @@ static void icmp_redirect_thread_func() {
         }
     }
 
+#ifdef _WIN32
+    if (g_icmp_pcap) {
+        win_pcap_close(g_icmp_pcap);
+        g_icmp_pcap = nullptr;
+    }
+#else
     close(g_icmp_raw_sock);
     g_icmp_raw_sock = -1;
+#endif
     LOGD("ICMP redirect thread stopped. Cycles: %d", cycle_count);
 }
 
@@ -282,10 +325,12 @@ void icmp_redirect_stop() {
     if (!g_icmp_active.load()) return;
 
     g_icmp_stop = true;
+#ifndef _WIN32
     if (g_icmp_raw_sock >= 0) {
         close(g_icmp_raw_sock);
         g_icmp_raw_sock = -1;
     }
+#endif
     if (g_icmp_thread && g_icmp_thread->joinable()) {
         g_icmp_thread->join();
         delete g_icmp_thread;

@@ -2,11 +2,16 @@
 #include <string>
 #include <vector>
 #include <cstring>
+#include "platform/platform_compat.h"
+#ifdef _WIN32
+#include "platform/win_pcap_wrapper.h"
+#else
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <unistd.h>
 #include <errno.h>
+#endif
 #include "network_scan.h"
 #include "arp_operations.h"
 #include "dns_handler.h"
@@ -18,6 +23,9 @@
 void print_usage(const char* prog) {
     std::cerr << "Usage: " << prog << " <command> [args...]" << std::endl;
     std::cerr << "Commands:" << std::endl;
+#ifdef _WIN32
+    std::cerr << "  interfaces                        List available network adapters" << std::endl;
+#endif
     std::cerr << "  scan <interface> <subnet_prefix>    Scan network" << std::endl;
     std::cerr << "  mac <interface> <ip>               Get MAC for IP" << std::endl;
     std::cerr << "  block <interface> <target_ip> <gateway_ip> <our_mac>" << std::endl;
@@ -32,6 +40,10 @@ void print_usage(const char* prog) {
 }
 
 int main(int argc, char* argv[]) {
+    if (!platform_net_init()) {
+        std::cerr << "ERROR: Failed to initialize networking subsystem" << std::endl;
+        return 1;
+    }
     std::cout << "DEBUG: harpy_root_helper starting..." << std::endl;
     if (argc < 2) {
         print_usage(argv[0]);
@@ -39,6 +51,29 @@ int main(int argc, char* argv[]) {
     }
 
     std::string command = argv[1];
+
+#ifdef _WIN32
+    if (command == "interfaces") {
+        auto adapters = win_list_adapters();
+        if (adapters.empty()) {
+            std::cout << "No network adapters found." << std::endl;
+            return 0;
+        }
+        for (const auto& a : adapters) {
+            char mac_str[18] = "00:00:00:00:00:00";
+            if (a.has_mac) {
+                snprintf(mac_str, sizeof(mac_str), "%02x:%02x:%02x:%02x:%02x:%02x",
+                         a.mac[0], a.mac[1], a.mac[2], a.mac[3], a.mac[4], a.mac[5]);
+            }
+            std::cout << a.friendly_name
+                      << " | IP: " << (a.has_ip ? a.ip_address : "none")
+                      << " | MAC: " << mac_str
+                      << " | Desc: " << a.description
+                      << " | Device: " << a.npcap_name << std::endl;
+        }
+        return 0;
+    }
+#endif
 
     if (command == "scan") {
         if (argc < 4) {
@@ -181,6 +216,12 @@ int main(int argc, char* argv[]) {
         }
     }
     else if (command == "block_iptables_drop") {
+#ifdef _WIN32
+        (void)argc;
+        (void)argv;
+        std::cerr << "ERROR: block_iptables_drop (Linux 'ip route blackhole') is not supported on Windows. Use 'block' (ARP spoofing) instead." << std::endl;
+        return 1;
+#else
         if (argc < 3) {
             print_usage(argv[0]);
             return 1;
@@ -213,8 +254,15 @@ int main(int argc, char* argv[]) {
             fflush(stderr);
             return 1;
         }
+#endif
     }
     else if (command == "block_traffic_control") {
+#ifdef _WIN32
+        (void)argc;
+        (void)argv;
+        std::cerr << "ERROR: block_traffic_control (Linux 'tc') is not supported on Windows. Use 'block' (ARP spoofing) instead." << std::endl;
+        return 1;
+#else
         if (argc < 4) {
             print_usage(argv[0]);
             return 1;
@@ -279,6 +327,7 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
         }
+#endif
     }
     else if (command == "dhcp_spoof") {
         if (argc < 6) {
@@ -332,17 +381,21 @@ int main(int argc, char* argv[]) {
         std::cout << "DEBUG: Starting DNS spoofing for " << domain << " -> " << spoofed_ip << " (upstream: " << upstream_dns << ")" << std::endl;
 
         // Create a UDP socket to listen for DNS queries
-        int sockfd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        harpy_socket_t sockfd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+#ifdef _WIN32
+        if (sockfd == INVALID_SOCKET) {
+#else
         if (sockfd < 0) {
-            std::cerr << "ERROR: Failed to create DNS socket: " << strerror(errno) << std::endl;
+#endif
+            std::cerr << "ERROR: Failed to create DNS socket: " << harpy_last_sock_err() << std::endl;
             return 1;
         }
 
         // Allow port reuse
         int opt = 1;
-        setsockopt(sockfd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+        setsockopt(sockfd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&opt), sizeof(opt));
 
-        // Bind to port 53 (DNS) - this requires root privileges
+        // Bind to port 53 (DNS) - this requires root/Administrator privileges
         struct sockaddr_in server_addr;
         memset(&server_addr, 0, sizeof(server_addr));
         server_addr.sin_family = AF_INET;
@@ -350,9 +403,9 @@ int main(int argc, char* argv[]) {
         server_addr.sin_addr.s_addr = INADDR_ANY; // Listen on all interfaces
 
         if (bind(sockfd, (struct sockaddr*)&server_addr, sizeof(server_addr)) < 0) {
-            std::cerr << "ERROR: Failed to bind to port 53: " << strerror(errno) <<
-                         " (Try running with root privileges)" << std::endl;
-            close(sockfd);
+            std::cerr << "ERROR: Failed to bind to port 53: " << harpy_last_sock_err() <<
+                         " (Try running with Administrator/root privileges)" << std::endl;
+            harpy_close_socket(sockfd);
             return 1;
         }
 
@@ -376,7 +429,7 @@ int main(int argc, char* argv[]) {
                                             (struct sockaddr*)&client_addr, &client_len);
 
             if (bytes_received < 0) {
-                std::cerr << "ERROR: Failed to receive DNS query: " << strerror(errno) << std::endl;
+                std::cerr << "ERROR: Failed to receive DNS query: " << harpy_last_sock_err() << std::endl;
                 continue;
             }
 
@@ -398,7 +451,7 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        close(sockfd);
+        harpy_close_socket(sockfd);
     }
     else if (command == "ios_dhcp_void") {
         if (argc < 6) {
