@@ -7,3 +7,15 @@ plugins {
     id 'androidx.navigation.safeargs.kotlin' version '2.8.5' apply false
     id 'com.google.devtools.ksp' version '2.1.0-1.0.29' apply false
 }
+
+tasks.register('assembleWindowsExe', Exec) {
+    group = 'build'
+    description = 'Builds the Windows 11 exclusive harpy.exe binary using CMake and MSVC.'
+    onlyIf {
+        System.getProperty('os.name').toLowerCase().contains('windows')
+    }
+    def vcvars = 'C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Auxiliary\\Build\\vcvars64.bat'
+    def cppDir = file('app/src/main/cpp').absolutePath
+    def outDir = file('build/windows-x64').absolutePath
+    commandLine 'cmd', '/c', "\"\"${vcvars}\" && cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -S \"${cppDir}\" -B \"${outDir}\" && cmake --build \"${outDir}\"\""
+}
