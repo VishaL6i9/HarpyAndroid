@@ -2,6 +2,13 @@
 #define DNS_HANDLER_H
 
 #include <string>
+#include "platform/platform_compat.h"
+
+#ifdef _WIN32
+typedef SOCKET harpy_socket_t;
+#else
+typedef int harpy_socket_t;
+#endif
 
 /**
  * Structure to represent a DNS spoofing rule
@@ -28,7 +35,7 @@ bool handle_dns_query_with_spoof(
     ssize_t query_size, 
     struct sockaddr_in* client_addr, 
     socklen_t client_len, 
-    int sockfd, 
+    harpy_socket_t sockfd, 
     const DNSSpoofRule& rule,
     const std::string& upstream_dns = "8.8.8.8"
 );

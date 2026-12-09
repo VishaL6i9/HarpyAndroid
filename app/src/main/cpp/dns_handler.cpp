@@ -1,8 +1,6 @@
 #include "dns_handler.h"
 #include <cstring>
 #include <iostream>
-#include <arpa/inet.h>
-#include <sys/socket.h>
 #include <cerrno>
 
 // DNS header structure
@@ -161,7 +159,7 @@ bool handle_dns_query_with_spoof(
     ssize_t query_size, 
     struct sockaddr_in* client_addr, 
     socklen_t client_len, 
-    int sockfd, 
+    harpy_socket_t sockfd, 
     const DNSSpoofRule& rule,
     const std::string& upstream_dns
 ) {
@@ -198,7 +196,7 @@ bool handle_dns_query_with_spoof(
                       << inet_ntoa(client_addr->sin_addr) << std::endl;
             return true;
         } else {
-            std::cerr << "ERROR: Failed to send DNS response: " << strerror(errno) << std::endl;
+            std::cerr << "ERROR: Failed to send DNS response: " << harpy_last_sock_err() << std::endl;
             return false;
         }
     }
@@ -207,17 +205,26 @@ bool handle_dns_query_with_spoof(
     std::cout << "DNS_FORWARD: Query for '" << domain << "' doesn't match rule, forwarding to " << upstream_dns << std::endl;
     
     // Create socket to query upstream DNS
-    int upstream_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    harpy_socket_t upstream_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+#ifdef _WIN32
+    if(upstream_socket == INVALID_SOCKET) {
+#else
     if(upstream_socket < 0) {
-        std::cerr << "ERROR: Failed to create upstream DNS socket: " << strerror(errno) << std::endl;
+#endif
+        std::cerr << "ERROR: Failed to create upstream DNS socket: " << harpy_last_sock_err() << std::endl;
         return false;
     }
     
     // Set socket timeout (2 seconds)
+#ifdef _WIN32
+    DWORD tv_ms = 2000;
+    setsockopt(upstream_socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv_ms), sizeof(tv_ms));
+#else
     struct timeval tv;
     tv.tv_sec = 2;
     tv.tv_usec = 0;
     setsockopt(upstream_socket, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
     
     // Configure upstream DNS server address
     struct sockaddr_in upstream_addr;
@@ -231,8 +238,8 @@ bool handle_dns_query_with_spoof(
                                (struct sockaddr*)&upstream_addr, sizeof(upstream_addr));
     
     if(sent_bytes < 0) {
-        std::cerr << "ERROR: Failed to forward DNS query to upstream: " << strerror(errno) << std::endl;
-        close(upstream_socket);
+        std::cerr << "ERROR: Failed to forward DNS query to upstream: " << harpy_last_sock_err() << std::endl;
+        harpy_close_socket(upstream_socket);
         return false;
     }
     
@@ -244,10 +251,10 @@ bool handle_dns_query_with_spoof(
     ssize_t response_size = recvfrom(upstream_socket, response_buffer, sizeof(response_buffer), 0,
                                      (struct sockaddr*)&upstream_response_addr, &upstream_addr_len);
     
-    close(upstream_socket);
+    harpy_close_socket(upstream_socket);
     
     if(response_size < 0) {
-        std::cerr << "ERROR: Failed to receive DNS response from upstream: " << strerror(errno) << std::endl;
+        std::cerr << "ERROR: Failed to receive DNS response from upstream: " << harpy_last_sock_err() << std::endl;
         return false;
     }
     
@@ -260,7 +267,7 @@ bool handle_dns_query_with_spoof(
                   << inet_ntoa(client_addr->sin_addr) << std::endl;
         return true;
     } else {
-        std::cerr << "ERROR: Failed to relay DNS response to client: " << strerror(errno) << std::endl;
+        std::cerr << "ERROR: Failed to relay DNS response to client: " << harpy_last_sock_err() << std::endl;
         return false;
     }
 }

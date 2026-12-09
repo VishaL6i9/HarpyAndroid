@@ -1,23 +1,24 @@
 #include "dhcp_spoofing.h"
-#include <android/log.h>
+#include "platform/platform_compat.h"
+#ifndef _WIN32
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#include <net/if.h>
+#include <sys/ioctl.h>
+#include <netinet/ether.h>
+#endif
 #include <cstring>
 #include <vector>
 #include <map>
 #include <thread>
 #include <mutex>
 #include <atomic>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <unistd.h>
-#include <pthread.h>
-#include <net/if.h>
-#include <sys/ioctl.h>
-#include <netinet/ether.h>
 
 #define LOG_TAG "DHCPSpoofing"
-#define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#define LOGD(...) HARPY_LOGD(LOG_TAG, __VA_ARGS__)
+#define LOGE(...) HARPY_LOGE(LOG_TAG, __VA_ARGS__)
 
 // DHCP packet structures
 struct dhcp_header {
@@ -43,7 +44,15 @@ static std::vector<DHCPSpoofRule> g_dhcp_rules;
 static std::mutex g_dhcp_rules_mutex;
 static std::atomic<bool> g_dhcp_spoof_active(false);
 static std::thread *g_dhcp_spoof_thread = nullptr;
-static int g_dhcp_socket = -1;
+#ifdef _WIN32
+typedef SOCKET dhcp_sock_t;
+#define INVALID_DHCP_SOCK INVALID_SOCKET
+#else
+typedef int dhcp_sock_t;
+#define INVALID_DHCP_SOCK (-1)
+#endif
+
+static dhcp_sock_t g_dhcp_socket = INVALID_DHCP_SOCK;
 static std::atomic<bool> g_stop_dhcp_spoofing(false);
 
 // Function to convert MAC address to string
@@ -223,12 +232,12 @@ void handle_dhcp_packet(unsigned char *packet, int packet_size, struct sockaddr_
         }
         
         // Send the spoofed response back to the client
-        int dhcp_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-        if(dhcp_sock >= 0) {
+        dhcp_sock_t dhcp_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if(dhcp_sock != INVALID_DHCP_SOCK) {
             // Set socket options to allow binding to privileged port
             int opt = 1;
-            setsockopt(dhcp_sock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-            setsockopt(dhcp_sock, SOL_SOCKET, SO_BROADCAST, &opt, sizeof(opt));
+            setsockopt(dhcp_sock, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&opt), sizeof(opt));
+            setsockopt(dhcp_sock, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&opt), sizeof(opt));
             
             struct sockaddr_in response_addr;
             memset(&response_addr, 0, sizeof(response_addr));
@@ -237,19 +246,19 @@ void handle_dhcp_packet(unsigned char *packet, int packet_size, struct sockaddr_
             response_addr.sin_addr.s_addr = INADDR_BROADCAST;  // Broadcast to all clients
             
             LOGD("Sending DHCP response to broadcast (port 68)...");
-            ssize_t sent = sendto(dhcp_sock, response_buffer, response_size, 0, 
+            ssize_t sent = sendto(dhcp_sock, reinterpret_cast<const char*>(response_buffer), response_size, 0, 
                                   (struct sockaddr*)&response_addr, sizeof(response_addr));
             
             if(sent > 0) {
                 LOGD("✓ Sent spoofed DHCP response to %s (%d bytes, xid: 0x%x)", 
                      client_mac.c_str(), (int)sent, ntohl(header->xid));
             } else {
-                LOGE("✗ Failed to send DHCP response: %s (errno: %d)", strerror(errno), errno);
+                LOGE("✗ Failed to send DHCP response: %s", harpy_last_sock_err());
             }
             
-            close(dhcp_sock);
+            harpy_close_socket(dhcp_sock);
         } else {
-            LOGE("Failed to create response socket: %s", strerror(errno));
+            LOGE("Failed to create response socket: %s", harpy_last_sock_err());
         }
     } else {
         LOGD("No DHCP spoofing rule found for MAC: %s", client_mac.c_str());
@@ -260,21 +269,21 @@ void handle_dhcp_packet(unsigned char *packet, int packet_size, struct sockaddr_
 void dhcp_spoof_thread_func(const std::string& interface) {
     LOGD("Starting DHCP spoofing on interface: %s", interface.c_str());
     
-    // Create raw socket to capture DHCP packets (UDP port 67)
+    // Create socket to capture DHCP packets (UDP port 67)
     g_dhcp_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if(g_dhcp_socket < 0) {
-        LOGE("Failed to create DHCP spoofing socket: %s (errno: %d)", strerror(errno), errno);
+    if(g_dhcp_socket == INVALID_DHCP_SOCK) {
+        LOGE("Failed to create DHCP spoofing socket: %s", harpy_last_sock_err());
         return;
     }
-    LOGD("Created DHCP socket: fd=%d", g_dhcp_socket);
+    LOGD("Created DHCP socket");
     
     // Allow port reuse and broadcast
     int opt = 1;
-    if(setsockopt(g_dhcp_socket, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) < 0) {
-        LOGE("Failed to set SO_REUSEADDR: %s", strerror(errno));
+    if(setsockopt(g_dhcp_socket, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&opt), sizeof(opt)) < 0) {
+        LOGE("Failed to set SO_REUSEADDR: %s", harpy_last_sock_err());
     }
-    if(setsockopt(g_dhcp_socket, SOL_SOCKET, SO_BROADCAST, &opt, sizeof(opt)) < 0) {
-        LOGE("Failed to set SO_BROADCAST: %s", strerror(errno));
+    if(setsockopt(g_dhcp_socket, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&opt), sizeof(opt)) < 0) {
+        LOGE("Failed to set SO_BROADCAST: %s", harpy_last_sock_err());
     }
     
     // Bind to DHCP server port (67)
@@ -285,9 +294,9 @@ void dhcp_spoof_thread_func(const std::string& interface) {
     server_addr.sin_addr.s_addr = INADDR_ANY;  // Listen on all interfaces
     
     if(bind(g_dhcp_socket, (struct sockaddr*)&server_addr, sizeof(server_addr)) < 0) {
-        LOGE("Failed to bind DHCP socket to port 67: %s (errno: %d)", strerror(errno), errno);
-        close(g_dhcp_socket);
-        g_dhcp_socket = -1;
+        LOGE("Failed to bind DHCP socket to port 67: %s", harpy_last_sock_err());
+        harpy_close_socket(g_dhcp_socket);
+        g_dhcp_socket = INVALID_DHCP_SOCK;
         return;
     }
     LOGD("✓ Bound to port 67 successfully");
@@ -303,19 +312,33 @@ void dhcp_spoof_thread_func(const std::string& interface) {
     int no_packet_count = 0;
     
     // Set receive timeout to 5 seconds for periodic status logging
+#ifdef _WIN32
+    DWORD tv_ms = 5000;
+    setsockopt(g_dhcp_socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv_ms), sizeof(tv_ms));
+#else
     struct timeval tv;
     tv.tv_sec = 5;
     tv.tv_usec = 0;
     setsockopt(g_dhcp_socket, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
     
     while(!g_stop_dhcp_spoofing) {
         struct sockaddr_in client_addr;
         socklen_t addr_len = sizeof(client_addr);
         
-        int packet_size = recvfrom(g_dhcp_socket, packet_buffer, sizeof(packet_buffer), 0,
+        int packet_size = recvfrom(g_dhcp_socket, reinterpret_cast<char*>(packet_buffer), sizeof(packet_buffer), 0,
                                    (struct sockaddr*)&client_addr, &addr_len);
         
         if(packet_size < 0) {
+#ifdef _WIN32
+            int werr = WSAGetLastError();
+            if(werr == WSAETIMEDOUT) {
+                no_packet_count++;
+                LOGD("DHCP listening... (no packets in last 5s, total received: %d)", packet_count);
+                continue;
+            }
+            if(werr == WSAEINTR) continue;
+#else
             if(errno == EINTR) continue;
             if(errno == EAGAIN || errno == EWOULDBLOCK) {
                 // Timeout - log status periodically
@@ -325,7 +348,8 @@ void dhcp_spoof_thread_func(const std::string& interface) {
                 }
                 continue;
             }
-            LOGE("Error receiving DHCP packet: %s (errno: %d)", strerror(errno), errno);
+#endif
+            LOGE("Error receiving DHCP packet: %s", harpy_last_sock_err());
             break;
         }
         
@@ -338,8 +362,10 @@ void dhcp_spoof_thread_func(const std::string& interface) {
         handle_dhcp_packet(packet_buffer, packet_size, &client_addr);
     }
     
-    close(g_dhcp_socket);
-    g_dhcp_socket = -1;
+    if (g_dhcp_socket != INVALID_DHCP_SOCK) {
+        harpy_close_socket(g_dhcp_socket);
+        g_dhcp_socket = INVALID_DHCP_SOCK;
+    }
     LOGD("DHCP spoofing thread stopped (processed %d packets total)", packet_count);
 }
 
@@ -390,10 +416,10 @@ void dhcp_stop_spoofing() {
     
     g_stop_dhcp_spoofing = true;
     
-    if(g_dhcp_socket >= 0) {
-        LOGD("Closing DHCP socket: fd=%d", g_dhcp_socket);
-        close(g_dhcp_socket);
-        g_dhcp_socket = -1;
+    if(g_dhcp_socket != INVALID_DHCP_SOCK) {
+        LOGD("Closing DHCP socket");
+        harpy_close_socket(g_dhcp_socket);
+        g_dhcp_socket = INVALID_DHCP_SOCK;
     }
     
     if(g_dhcp_spoof_thread && g_dhcp_spoof_thread->joinable()) {
