@@ -1,25 +1,52 @@
 #include "arp_operations.h"
-#include <android/log.h>
-#include <cstring>
-#include <cstdlib>
-#include <unistd.h>
+#include "platform/platform_compat.h"
+#ifdef _WIN32
+#include "platform/win_pcap_wrapper.h"
+#include <mutex>
+#include <unordered_map>
+#else
 #include <sys/socket.h>
 #include <net/if.h>
 #include <arpa/inet.h>
 #include <linux/if_packet.h>
 #include <netinet/if_ether.h>
 #include <sys/ioctl.h>
-#include <errno.h>
+#endif
+#include <cstring>
+#include <cstdlib>
 #include <chrono>
 
 #define LOG_TAG "ARPOperations"
-#define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#define LOGD(...) HARPY_LOGD(LOG_TAG, __VA_ARGS__)
+#define LOGE(...) HARPY_LOGE(LOG_TAG, __VA_ARGS__)
 
+HARPY_PACKED_BEGIN
 struct arp_packet {
     struct ethhdr eth;
     struct ether_arp arp;
-} __attribute__((packed));
+} HARPY_PACKED_ATTR;
+HARPY_PACKED_END
+
+#ifdef _WIN32
+static std::mutex g_arp_pcap_mutex;
+static std::unordered_map<std::string, harpy_pcap_t*> g_arp_pcap_cache;
+
+static harpy_pcap_t* get_cached_pcap_sender(const char* iface) {
+    std::lock_guard<std::mutex> lock(g_arp_pcap_mutex);
+    auto it = g_arp_pcap_cache.find(iface);
+    if (it != g_arp_pcap_cache.end() && it->second != nullptr) {
+        return it->second;
+    }
+    std::string err;
+    harpy_pcap_t* h = win_pcap_open(iface, nullptr, 10, &err);
+    if (!h) {
+        LOGE("win_pcap_open(%s) failed: %s", iface, err.c_str());
+        return nullptr;
+    }
+    g_arp_pcap_cache[iface] = h;
+    return h;
+}
+#endif
 
 bool arp_init() {
     LOGD("Initializing ARP operations (Manual Raw)");
@@ -46,7 +73,70 @@ bool arp_spoof(const char *target_ip, const char *target_mac,
 
 std::string arp_get_mac(const char *ip, const char *interface) {
     LOGD("Robust MAC lookup (Manual Raw) for %s on %s", ip, interface);
-    
+
+#ifdef _WIN32
+    WinAdapterInfo adapter;
+    if (!win_resolve_adapter(interface, &adapter) || !adapter.has_mac || !adapter.has_ip) {
+        LOGE("Failed to resolve Windows adapter '%s' (or missing IP/MAC)", interface);
+        return "";
+    }
+
+    std::string err;
+    harpy_pcap_t* handle = win_pcap_open(adapter.npcap_name.c_str(), "arp", 200, &err);
+    if (!handle) {
+        LOGE("Failed to open Npcap for MAC lookup: %s", err.c_str());
+        return "";
+    }
+
+    struct arp_packet pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    memset(pkt.eth.h_dest, 0xff, ETH_ALEN);
+    memcpy(pkt.eth.h_source, adapter.mac, ETH_ALEN);
+    pkt.eth.h_proto = htons(ETH_P_ARP);
+
+    pkt.arp.ea_hdr.ar_hrd = htons(ARPHRD_ETHER);
+    pkt.arp.ea_hdr.ar_pro = htons(ETH_P_IP);
+    pkt.arp.ea_hdr.ar_hln = ETH_ALEN;
+    pkt.arp.ea_hdr.ar_pln = 4;
+    pkt.arp.ea_hdr.ar_op = htons(ARPOP_REQUEST);
+    memcpy(pkt.arp.arp_sha, adapter.mac, ETH_ALEN);
+    inet_aton(adapter.ip_address.c_str(), reinterpret_cast<struct in_addr*>(pkt.arp.arp_spa));
+    inet_aton(ip, reinterpret_cast<struct in_addr*>(pkt.arp.arp_tpa));
+
+    if (!win_pcap_send(handle, reinterpret_cast<const uint8_t*>(&pkt), sizeof(pkt))) {
+        LOGE("Failed to send ARP request via Npcap");
+        win_pcap_close(handle);
+        return "";
+    }
+
+    auto start = std::chrono::steady_clock::now();
+    while (true) {
+        const uint8_t* data = nullptr;
+        int len = 0;
+        int ret = win_pcap_next(handle, &data, &len);
+        if (ret == 1 && len >= static_cast<int>(sizeof(struct arp_packet))) {
+            const auto* reply = reinterpret_cast<const struct arp_packet*>(data);
+            if (ntohs(reply->eth.h_proto) == ETH_P_ARP &&
+                ntohs(reply->arp.ea_hdr.ar_op) == ARPOP_REPLY) {
+                char reply_ip[16] = {0};
+                inet_ntop(AF_INET, reply->arp.arp_spa, reply_ip, sizeof(reply_ip));
+                if (strcmp(reply_ip, ip) == 0) {
+                    char mac[18];
+                    snprintf(mac, sizeof(mac), "%02x:%02x:%02x:%02x:%02x:%02x",
+                             reply->arp.arp_sha[0], reply->arp.arp_sha[1], reply->arp.arp_sha[2],
+                             reply->arp.arp_sha[3], reply->arp.arp_sha[4], reply->arp.arp_sha[5]);
+                    win_pcap_close(handle);
+                    return std::string(mac);
+                }
+            }
+        }
+        auto now = std::chrono::steady_clock::now();
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - start).count() > 1200) break;
+    }
+
+    win_pcap_close(handle);
+    return "";
+#else
     int sock = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ARP));
     if (sock < 0) {
         LOGE("Failed to create MAC lookup raw socket: %s (errno=%d). Are permissions correct?", strerror(errno), errno);
@@ -139,6 +229,7 @@ std::string arp_get_mac(const char *ip, const char *interface) {
 
     close(sock);
     return "";
+#endif
 }
 
 static bool parse_mac(const char *mac_str, unsigned char *mac_bin) {
@@ -156,7 +247,40 @@ bool arp_send_packet(const char *interface,
                      bool is_request) {
     LOGD("Sending manual raw ARP packet on %s: %s -> %s (request=%d)", 
          interface, src_ip, tgt_ip, is_request);
-    
+
+#ifdef _WIN32
+    unsigned char src_mac_bin[ETH_ALEN];
+    unsigned char tgt_mac_bin[ETH_ALEN];
+    if (!parse_mac(src_mac, src_mac_bin)) return false;
+    if (!parse_mac(tgt_mac, tgt_mac_bin)) {
+        if (is_request) memset(tgt_mac_bin, 0, ETH_ALEN);
+        else return false;
+    }
+
+    struct arp_packet pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    if (is_request && strcmp(tgt_mac, "ff:ff:ff:ff:ff:ff") == 0) {
+        memset(pkt.eth.h_dest, 0xff, ETH_ALEN);
+    } else {
+        memcpy(pkt.eth.h_dest, tgt_mac_bin, ETH_ALEN);
+    }
+    memcpy(pkt.eth.h_source, src_mac_bin, ETH_ALEN);
+    pkt.eth.h_proto = htons(ETH_P_ARP);
+
+    pkt.arp.ea_hdr.ar_hrd = htons(ARPHRD_ETHER);
+    pkt.arp.ea_hdr.ar_pro = htons(ETH_P_IP);
+    pkt.arp.ea_hdr.ar_hln = ETH_ALEN;
+    pkt.arp.ea_hdr.ar_pln = 4;
+    pkt.arp.ea_hdr.ar_op = htons(is_request ? ARPOP_REQUEST : ARPOP_REPLY);
+    memcpy(pkt.arp.arp_sha, src_mac_bin, ETH_ALEN);
+    inet_aton(src_ip, reinterpret_cast<struct in_addr*>(pkt.arp.arp_spa));
+    memcpy(pkt.arp.arp_tha, tgt_mac_bin, ETH_ALEN);
+    inet_aton(tgt_ip, reinterpret_cast<struct in_addr*>(pkt.arp.arp_tpa));
+
+    harpy_pcap_t* handle = get_cached_pcap_sender(interface);
+    if (!handle) return false;
+    return win_pcap_send(handle, reinterpret_cast<const uint8_t*>(&pkt), sizeof(pkt));
+#else
     int sock = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ARP));
     if (sock < 0) return false;
 
@@ -212,8 +336,16 @@ bool arp_send_packet(const char *interface,
     close(sock);
     
     return sent > 0;
+#endif
 }
 
 void arp_cleanup() {
     LOGD("Cleaning up ARP operations");
+#ifdef _WIN32
+    std::lock_guard<std::mutex> lock(g_arp_pcap_mutex);
+    for (auto& kv : g_arp_pcap_cache) {
+        if (kv.second) win_pcap_close(kv.second);
+    }
+    g_arp_pcap_cache.clear();
+#endif
 }
