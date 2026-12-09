@@ -72,21 +72,30 @@ struct harpy_pcap_t {
 bool win_pcap_load_library() {
     if (g_wpcap_mod) return true;
 
-    // Prefer Npcap's dedicated System32\Npcap directory
+    DWORD last_err = 0;
+
+    // Prefer Npcap's dedicated System32\Npcap directory using LOAD_WITH_ALTERED_SEARCH_PATH
     char sys_dir[MAX_PATH] = {0};
     if (GetSystemDirectoryA(sys_dir, MAX_PATH) > 0) {
         std::string npcap_dir = std::string(sys_dir) + "\\Npcap";
+        std::string wpcap_path = npcap_dir + "\\wpcap.dll";
         SetDllDirectoryA(npcap_dir.c_str());
+        g_wpcap_mod = LoadLibraryExA(wpcap_path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+        if (!g_wpcap_mod) {
+            last_err = GetLastError();
+        }
     }
 
-    g_wpcap_mod = LoadLibraryA("wpcap.dll");
     if (!g_wpcap_mod) {
         SetDllDirectoryA(nullptr);
         g_wpcap_mod = LoadLibraryA("wpcap.dll");
+        if (!g_wpcap_mod) {
+            last_err = GetLastError();
+        }
     }
 
     if (!g_wpcap_mod) {
-        HARPY_LOGE("WinPcap", "Failed to load wpcap.dll (error=%lu). Install Npcap from https://npcap.com/", GetLastError());
+        HARPY_LOGE("WinPcap", "Failed to load wpcap.dll (error=%lu). Install Npcap from https://npcap.com/", last_err);
         return false;
     }
 
