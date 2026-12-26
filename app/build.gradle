@@ -66,6 +66,7 @@ android {
     buildFeatures {
         compose true
         buildConfig true
+        aidl true
     }
 
     externalNativeBuild {
@@ -115,6 +116,11 @@ dependencies {
     implementation 'com.google.dagger:hilt-android:2.55'
     ksp 'com.google.dagger:hilt-compiler:2.55'
     implementation 'androidx.hilt:hilt-navigation-compose:1.2.0'
+
+    // Shizuku API (Rootless Discovery Mode)
+    def shizuku_version = '13.1.5'
+    implementation "dev.rikka.shizuku:api:$shizuku_version"
+    implementation "dev.rikka.shizuku:provider:$shizuku_version"
 
     testImplementation 'junit:junit:4.13.2'
     androidTestImplementation 'androidx.test.ext:junit:1.2.1'
