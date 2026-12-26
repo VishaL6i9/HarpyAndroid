@@ -12,6 +12,7 @@ import com.vishal.harpy.core.native.NativeNetworkWrapper
 import android.util.Log
 import com.vishal.harpy.core.utils.LogUtils
 import com.vishal.harpy.core.state.DeviceBlockingConfigRepository
+import com.vishal.harpy.core.shizuku.ShizukuManager
 import java.io.BufferedReader
 import java.io.DataOutputStream
 import java.io.IOException
@@ -26,7 +27,8 @@ import com.vishal.harpy.core.utils.SettingsRepository
 class NetworkMonitorRepositoryImpl(
     private val context: android.content.Context,
     private val deviceBlockingConfigRepository: DeviceBlockingConfigRepository,
-    private val settingsRepository: SettingsRepository
+    private val settingsRepository: SettingsRepository,
+    private val shizukuManager: ShizukuManager
 ) : NetworkMonitorRepository {
 
     companion object {
@@ -55,8 +57,12 @@ class NetworkMonitorRepositoryImpl(
             if (isRootedResult is NetworkResult.Success && isRootedResult.data) {
                 val devices = scanNetworkWithRoot(interfaceName)
                 NetworkResult.success(devices)
+            } else if (shizukuManager.isReady()) {
+                LogUtils.d(TAG, "Device is not rooted; scanning via Shizuku discovery mode.")
+                val devices = scanNetworkWithShizuku(interfaceName)
+                NetworkResult.success(devices)
             } else {
-                LogUtils.w(TAG, "Device is not rooted. Limited functionality available.")
+                LogUtils.w(TAG, "Neither root nor Shizuku is available. Limited functionality available.")
                 NetworkResult.success(emptyList())
             }
         } catch (e: Exception) {
@@ -143,6 +149,63 @@ class NetworkMonitorRepositoryImpl(
             RootErrorMapper.logErrorWithStackTrace("Unexpected error during root check", rootError)
             NetworkResult.error(NetworkError.DeviceNotRootedError(e))
         }
+    }
+
+    private suspend fun scanNetworkWithShizuku(interfaceName: String? = null): List<NetworkDevice> {
+        val devices = mutableListOf<NetworkDevice>()
+        val activeIface = interfaceName ?: getActiveInterface() ?: "wlan0"
+        val ourIp = getOurIp(activeIface)
+        val gatewayIp = getGatewayIp(activeIface)
+        val subnetPrefix = deriveSubnetPrefix(ourIp, gatewayIp)
+
+        if (subnetPrefix == null) {
+            LogUtils.w(TAG, "Shizuku scan aborted: could not determine IPv4 subnet prefix for $activeIface")
+            return emptyList()
+        }
+
+        val service = shizukuManager.getScannerService()
+        if (service == null) {
+            LogUtils.w(TAG, "Shizuku scan aborted: UserService unavailable (${shizukuManager.lastError.value})")
+            return emptyList()
+        }
+
+        val timeoutSeconds = try {
+            settingsRepository.settings.value.scanTimeoutSeconds.coerceIn(3, 30)
+        } catch (_: Exception) {
+            10
+        }
+
+        LogUtils.d(TAG, "Starting Shizuku scan on $activeIface ($subnetPrefix.0/24, timeout=${timeoutSeconds}s)")
+
+        val rawOutput = try {
+            service.scanSubnet(activeIface, subnetPrefix, timeoutSeconds)
+        } catch (e: Throwable) {
+            LogUtils.e(TAG, "Shizuku scanSubnet failed: ${e.message}", e)
+            ""
+        }
+
+        val seenMacs = mutableSetOf<String>()
+        rawOutput.lineSequence().forEach { line ->
+            val parts = line.trim().split("|")
+            if (parts.size == 2) {
+                val ip = parts[0].trim()
+                val mac = parts[1].trim().lowercase()
+                if (ip.isNotEmpty() && mac != "00:00:00:00:00:00" && seenMacs.add(mac)) {
+                    addDeviceToList(devices, ip, mac, activeIface, null, ourIp, gatewayIp)
+                }
+            }
+        }
+
+        LogUtils.d(TAG, "Shizuku scan complete. Found ${devices.size} devices")
+        return devices
+    }
+
+    private fun deriveSubnetPrefix(ourIp: String?, gatewayIp: String?): String? {
+        val candidate = listOfNotNull(gatewayIp, ourIp).firstOrNull { ip ->
+            val parts = ip.split(".")
+            parts.size == 4 && parts.all { it.toIntOrNull() in 0..255 }
+        } ?: return null
+        return candidate.substringBeforeLast(".")
     }
 
     private fun scanNetworkWithRoot(interfaceName: String? = null): List<NetworkDevice> {
@@ -980,12 +1043,22 @@ class NetworkMonitorRepositoryImpl(
 
             // If ping fails, check ARP table as a fallback (some devices block ICMP but are active)
             Log.d(TAG, "Ping failed for ${device.ipAddress} (exit $exitCode), checking ARP table...")
-            
-            val arpProcess = Runtime.getRuntime().exec("su -c \"ip neigh show ${device.ipAddress}\"")
-            val reader = BufferedReader(InputStreamReader(arpProcess.inputStream))
-            val line = reader.readLine()
-            reader.close()
-            arpProcess.waitFor()
+
+            val isRootedResult = isDeviceRooted()
+            val line: String? = if (isRootedResult is NetworkResult.Success && isRootedResult.data) {
+                val arpProcess = Runtime.getRuntime().exec("su -c \"ip neigh show ${device.ipAddress}\"")
+                val reader = BufferedReader(InputStreamReader(arpProcess.inputStream))
+                val outLine = reader.readLine()
+                reader.close()
+                arpProcess.waitFor()
+                outLine
+            } else if (shizukuManager.isReady()) {
+                val service = shizukuManager.getScannerService()
+                val table = runCatching { service?.getNeighborTable(null) }.getOrNull().orEmpty()
+                table.lineSequence().firstOrNull { it.trim().startsWith("${device.ipAddress} ") }
+            } else {
+                null
+            }
 
             if (line != null && (line.contains("REACHABLE") || line.contains("DELAY") || line.contains("PROBE"))) {
                 Log.d(TAG, "Device ${device.ipAddress} is found in ARP table state: $line")

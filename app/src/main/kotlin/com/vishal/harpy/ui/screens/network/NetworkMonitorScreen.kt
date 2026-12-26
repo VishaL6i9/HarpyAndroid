@@ -23,6 +23,7 @@ import com.vishal.harpy.ui.screens.network.components.DeviceCard
 import com.vishal.harpy.ui.screens.network.components.FilterChips
 import com.vishal.harpy.ui.screens.network.components.LoadingOverlay
 import com.vishal.harpy.ui.screens.network.components.InterfaceWarningBanner
+import com.vishal.harpy.ui.screens.network.components.ShizukuModeBanner
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -40,6 +41,9 @@ fun NetworkMonitorScreen(
     val testPingResult by viewModel.testPingResult.collectAsStateWithLifecycle()
     val detectedInterface by viewModel.detectedInterface.collectAsStateWithLifecycle()
     val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
+    val isRooted by viewModel.isRooted.collectAsStateWithLifecycle()
+    val shizukuState by viewModel.shizukuState.collectAsStateWithLifecycle()
+    val shizukuError by viewModel.shizukuError.collectAsStateWithLifecycle()
 
     val context = androidx.compose.ui.platform.LocalContext.current
     
@@ -100,6 +104,16 @@ fun NetworkMonitorScreen(
                         deviceCount = filteredDevices.size
                     )
                 }
+
+                // Shizuku discovery-only mode indicator (when not rooted)
+                ShizukuModeBanner(
+                    isRooted = isRooted,
+                    shizukuState = shizukuState,
+                    shizukuError = shizukuError,
+                    onGrantPermissionClick = { viewModel.requestShizukuPermission() },
+                    onRefreshClick = { viewModel.refreshShizukuState() },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
 
                 // Interface Mismatch Warning
                 InterfaceWarningBanner(

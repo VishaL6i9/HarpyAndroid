@@ -4,6 +4,7 @@ import android.content.Context
 import com.vishal.harpy.features.network_monitor.data.repository.NetworkMonitorRepository
 import com.vishal.harpy.features.network_monitor.data.repository.impl.NetworkMonitorRepositoryImpl
 import com.vishal.harpy.core.state.DeviceBlockingConfigRepository
+import com.vishal.harpy.core.shizuku.ShizukuManager
 import com.vishal.harpy.core.utils.SettingsRepository
 import dagger.Module
 import dagger.Provides
@@ -21,8 +22,14 @@ object NetworkMonitorModule {
     fun provideRepository(
         @ApplicationContext context: Context,
         deviceBlockingConfigRepository: DeviceBlockingConfigRepository,
-        settingsRepository: SettingsRepository
+        settingsRepository: SettingsRepository,
+        shizukuManager: ShizukuManager
     ): NetworkMonitorRepository {
-        return NetworkMonitorRepositoryImpl(context, deviceBlockingConfigRepository, settingsRepository)
+        return NetworkMonitorRepositoryImpl(
+            context,
+            deviceBlockingConfigRepository,
+            settingsRepository,
+            shizukuManager
+        )
     }
 }
