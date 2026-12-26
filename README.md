@@ -6,23 +6,23 @@ A network monitoring and management tool for Android, built with Jetpack Compose
 [![Kotlin](https://img.shields.io/badge/Kotlin-1.9.22-blue.svg)](https://kotlinlang.org/)
 [![Compose](https://img.shields.io/badge/Jetpack%20Compose-2024.02-brightgreen.svg)](https://developer.android.com/jetpack/compose)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.14.0--beta-blue.svg)](RELEASE_NOTES_0.13.0.md)
+[![Version](https://img.shields.io/badge/Version-0.15.0--beta-blue.svg)](RELEASE_NOTES_0.15.0.md)
 
 ## Overview
 
 Harpy is a network monitoring application that displays details and controls for devices on a local network. It allows discovering connected devices, managing network access, and configuring network protocols from a Jetpack Compose Material 3 interface.
 
-> **Note:** This application requires root access to execute its active network modification features.
+> **Note:** Active network modification features (blocking, spoofing, iOS Void attacks) require root access. Network discovery with full MAC and vendor lookup is supported without root using **Shizuku Mode**.
 
 ---
 
 ## Privileged Capabilities and Limitations
 
-We analyzed the feasibility of running HarpyAndroid using Shizuku (which grants ADB shell UID 2000 permissions) instead of direct root (UID 0) access. The system permissions partition is as follows:
+HarpyAndroid supports full **Root Mode (UID 0)** and **Shizuku Discovery Mode (UID 2000)** (verified on Android 16.1 API 36 and Android 17.0 API 37 with Shizuku `v13.6.0`):
 
 ### Shizuku / ADB Shell Permissions (UID 2000)
-* **Allowed**: Reading the ARP cache (`/proc/net/arp` or executing `ip neigh show`) to scan and discover local devices. This allows device discovery to function on Android 10 and higher, where standard applications are blocked from accessing these files.
-* **Allowed**: Listing running system processes via the `ps` command.
+* **Supported**: Active parallel `ping` sweep followed by reading `ip neigh show` (with `/proc/net/arp` fallback) inside an AIDL `UserService` (`ShizukuScannerService`) for unmasked MAC discovery and OUI vendor lookup on Android 10 through Android 17.
+* **Supported**: `testPing` neighbor-table fallback when ICMP fails.
 * **Blocked**: Opening raw sockets (`AF_PACKET`) to send custom ARP frames. This operation requires the `CAP_NET_RAW` Linux capability, which is not granted to the `shell` user.
 * **Blocked**: Binding to privileged UDP/TCP ports below 1024 (such as port 53 for DNS spoofing or port 67 for DHCP spoofing).
 
@@ -83,9 +83,9 @@ Because active network interception features rely on raw sockets and privileged 
 ### Prerequisites
 
 **Runtime Requirements:**
-* Android device with root access.
 * Android 7.0 (API 24) or higher.
 * Active Wi-Fi connection.
+* Root access for full blocking/spoofing features, **or** Shizuku (`v13.6.0+` from GitHub recommended on Android 16/17) for discovery-only mode.
 
 **Development Requirements:**
 * Android Studio Hedgehog or later.
@@ -161,7 +161,7 @@ List network adapters and run commands:
 #### First Launch
 
 1. Grant the requested application permissions.
-2. Grant root access when prompted by your superuser manager.
+2. Grant root access when prompted by your superuser manager, **or** tap **Grant Shizuku Permission** on the Network Monitor banner for discovery-only mode.
 3. Tap "Scan Network" to discover devices.
 
 ---
