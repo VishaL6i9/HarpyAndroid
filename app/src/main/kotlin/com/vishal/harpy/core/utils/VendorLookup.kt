@@ -3,17 +3,26 @@ package com.vishal.harpy.core.utils
 import android.content.Context
 import android.util.Log
 import java.io.BufferedReader
+import java.io.InputStream
 import java.io.InputStreamReader
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 object VendorLookup {
     private const val TAG = "VendorLookup"
-    
-    // Cached OUI database (MAC prefix -> Vendor)
-    private val ouiCache = mutableMapOf<String, String>()
-    private var isInitialized = false
+
+    // Full in-memory OUI table loaded once from assets/oui.txt (prefix "XX:XX:XX" -> Vendor)
+    private val ouiDatabase = ConcurrentHashMap<String, String>()
+    private val isDatabaseLoaded = AtomicBoolean(false)
+
+    // Resolved lookup cache
+    private val ouiCache = ConcurrentHashMap<String, String>()
     private var context: Context? = null
-    
-    // Fallback hardcoded common vendors for quick lookup
+
+    private val IEEE_HEX_REGEX = Regex("""^([0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){2,4})\s+\(hex\)\s+(.+)$""")
+    private val TAB_ENTRY_REGEX = Regex("""^([0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){2,4})\t+(.+)$""")
+
+    // Fallback hardcoded common vendors for instant lookup when assets haven't loaded
     private val commonVendors = mapOf(
         "00:50:43" to "Siemens",
         "00:50:C2" to "IEEE Registration Authority",
@@ -44,115 +53,132 @@ object VendorLookup {
         "F0:18:98" to "Apple, Inc.",
         "F4:8C:50" to "Intel Corporate"
     )
-    
+
     /**
-     * Initialize the vendor lookup with application context
-     * Should be called once during app startup
+     * Initialize the vendor lookup with application context.
+     * Should be called once during app startup.
      */
     fun initialize(appContext: Context) {
-        context = appContext
+        context = appContext.applicationContext
         Log.d(TAG, "VendorLookup initialized")
     }
-    
+
     /**
-     * Look up vendor name by MAC address OUI (first 3 octets)
-     * Uses cached results, common vendors, and local OUI database
-     * Also tries 4-octet (MA-M) and 5-octet (MA-S) lookups for more specific matches
+     * Parses a single OUI line in either compact ("XX-XX-XX\tOrg") or
+     * standard IEEE ("XX-XX-XX   (hex)\t\tOrg") format.
+     * Returns normalized ("XX:XX:XX" to "Org") or null if not a valid vendor entry.
      */
-    fun getVendor(macAddress: String): String? {
-        if (macAddress.length < 8) return null
-        
-        val oui = macAddress.substring(0, 8).uppercase()
-        
-        // Check cache first
-        if (ouiCache.containsKey(oui)) {
-            return ouiCache[oui]
+    fun parseOuiLine(line: String): Pair<String, String>? {
+        val trimmed = line.trim()
+        if (trimmed.isEmpty()) return null
+
+        val tabMatch = TAB_ENTRY_REGEX.matchEntire(trimmed)
+        if (tabMatch != null) {
+            val prefix = tabMatch.groupValues[1].replace("-", ":").uppercase()
+            val vendor = tabMatch.groupValues[2].trim()
+            return if (vendor.isNotEmpty()) prefix to vendor else null
         }
-        
-        // Check common vendors
-        val vendor = commonVendors[oui]
-        if (vendor != null) {
-            ouiCache[oui] = vendor
-            return vendor
+
+        val hexMatch = IEEE_HEX_REGEX.matchEntire(trimmed)
+        if (hexMatch != null) {
+            val prefix = hexMatch.groupValues[1].replace("-", ":").uppercase()
+            val vendor = hexMatch.groupValues[2].trim()
+            return if (vendor.isNotEmpty()) prefix to vendor else null
         }
-        
-        // Try to query local OUI database with multiple prefix lengths
-        // First try 5-octet (MA-S), then 4-octet (MA-M), then 3-octet (OUI)
-        var lookedUpVendor = queryLocalOuiDatabase(macAddress.substring(0, 14).uppercase()) // 5 octets
-        if (lookedUpVendor != null) {
-            ouiCache[oui] = lookedUpVendor
-            return lookedUpVendor
-        }
-        
-        lookedUpVendor = queryLocalOuiDatabase(macAddress.substring(0, 11).uppercase()) // 4 octets
-        if (lookedUpVendor != null) {
-            ouiCache[oui] = lookedUpVendor
-            return lookedUpVendor
-        }
-        
-        lookedUpVendor = queryLocalOuiDatabase(oui) // 3 octets
-        if (lookedUpVendor != null) {
-            ouiCache[oui] = lookedUpVendor
-            return lookedUpVendor
-        }
-        
+
         return null
     }
-    
+
     /**
-     * Query the local OUI database file for vendor information
-     * Parses the OUI database format: XX-XX-XX (hex) vendor name
+     * Loads OUI entries from an InputStream into the in-memory table (useful for tests too).
      */
-    private fun queryLocalOuiDatabase(oui: String): String? {
-        return try {
-            if (context == null) {
-                Log.w(TAG, "Context not initialized, cannot query OUI database")
-                return null
+    fun loadFromStream(inputStream: InputStream): Int {
+        var count = 0
+        BufferedReader(InputStreamReader(inputStream)).useLines { lines ->
+            for (line in lines) {
+                val entry = parseOuiLine(line) ?: continue
+                ouiDatabase.putIfAbsent(entry.first, entry.second)
+                count++
             }
-            
-            val formattedOui = oui.replace(":", "-").uppercase()
-            Log.d(TAG, "Querying local OUI database for $formattedOui")
-            
-            val inputStream = context!!.assets.open("oui.txt")
-            val reader = BufferedReader(InputStreamReader(inputStream))
-            var foundVendor: String? = null
-            
-            reader.useLines { lines ->
-                for (line in lines) {
-                    // OUI database format: XX-XX-XX (hex) vendor name
-                    if (line.startsWith(formattedOui)) {
-                        // Extract vendor name after the hex and whitespace
-                        val parts = line.split(Regex("\\s+"), limit = 2)
-                        if (parts.size >= 2) {
-                            foundVendor = parts[1].trim()
-                            Log.d(TAG, "Found vendor for $formattedOui: $foundVendor")
-                            return@useLines
-                        }
-                    }
-                }
+        }
+        isDatabaseLoaded.set(true)
+        return count
+    }
+
+    private fun ensureDatabaseLoaded() {
+        if (isDatabaseLoaded.get()) return
+        synchronized(this) {
+            if (isDatabaseLoaded.get()) return
+            val ctx = context ?: return
+            try {
+                val count = ctx.assets.open("oui.txt").use { loadFromStream(it) }
+                Log.d(TAG, "Loaded $count OUI entries from assets/oui.txt")
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to load assets/oui.txt: ${e.message}")
+                isDatabaseLoaded.set(true)
             }
-            
-            foundVendor
-        } catch (e: Exception) {
-            Log.d(TAG, "Failed to query local OUI database: ${e.message}")
-            null
         }
     }
-    
+
     /**
-     * Add a custom vendor mapping (useful for local network devices)
+     * Look up vendor name by MAC address OUI.
+     * Checks cache, bundled OUI database (5-octet MA-S, 4-octet MA-M, 3-octet OUI),
+     * and common fallback vendors.
+     */
+    fun getVendor(macAddress: String): String? {
+        val normalized = macAddress.trim().replace("-", ":").uppercase()
+        if (normalized.length < 8) return null
+
+        val oui3 = normalized.substring(0, 8)
+        ouiCache[normalized]?.let { return it }
+
+        ensureDatabaseLoaded()
+
+        // Try most specific prefix first: 5-octet (MA-S), 4-octet (MA-M), then 3-octet (OUI)
+        val candidatePrefixes = buildList {
+            if (normalized.length >= 14) add(normalized.substring(0, 14))
+            if (normalized.length >= 11) add(normalized.substring(0, 11))
+            add(oui3)
+        }
+
+        for (prefix in candidatePrefixes) {
+            ouiDatabase[prefix]?.let { vendor ->
+                ouiCache[normalized] = vendor
+                return vendor
+            }
+        }
+
+        commonVendors[oui3]?.let { vendor ->
+            ouiCache[normalized] = vendor
+            return vendor
+        }
+
+        return null
+    }
+
+    /**
+     * Add a custom vendor mapping (useful for local network devices).
      */
     fun addCustomVendor(macPrefix: String, vendorName: String) {
-        val oui = macPrefix.substring(0, 8).uppercase()
+        val normalized = macPrefix.trim().replace("-", ":").uppercase()
+        if (normalized.length < 8) return
+        val oui = normalized.substring(0, 8)
+        ouiDatabase[oui] = vendorName
         ouiCache[oui] = vendorName
         Log.d(TAG, "Added custom vendor mapping: $oui -> $vendorName")
     }
-    
+
     /**
-     * Clear the cache
+     * Clear the lookup cache and reset database state (mainly for tests).
      */
     fun clearCache() {
         ouiCache.clear()
         Log.d(TAG, "Vendor cache cleared")
+    }
+
+    internal fun resetForTesting() {
+        ouiCache.clear()
+        ouiDatabase.clear()
+        isDatabaseLoaded.set(false)
     }
 }
