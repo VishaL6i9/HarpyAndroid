@@ -439,9 +439,9 @@ Contributions are welcome. Please submit a Pull Request.
 * Verify the correct network interface is selected in **Settings > Interface Selection** (the app displays a warning if there is a mismatch).
 
 ### Device blocking does not take effect
-* Verify the target device is on the same local network.
-* Verify the helper binary is installed.
-* Check logs for error messages.
+* Use **ARP Spoofing** (`ARP_SPOOF` / `block`) to block other devices on the same Wi-Fi LAN. **Blackhole Route** (`BLACKHOLE_ROUTE`) only drops packets routed through the attacker device itself.
+* Verify the target device is on the same local network and the helper binary is installed.
+* Check logcat for `[helper:<ip>]` and `[helper-err:<ip>]` lines for root helper output and errors.
 
 ### Windows `harpy.exe` fails to load `wpcap.dll` or bind ports
 * Verify [Npcap](https://npcap.com/) is installed (`C:\Windows\System32\Npcap\wpcap.dll` and `Packet.dll` present) and the `npcap` service is running.
