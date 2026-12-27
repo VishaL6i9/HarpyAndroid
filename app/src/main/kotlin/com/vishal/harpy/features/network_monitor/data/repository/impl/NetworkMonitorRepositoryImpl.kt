@@ -693,6 +693,46 @@ class NetworkMonitorRepositoryImpl(
             out.flush()
             out.writeBytes("exit\n")
             out.flush()
+
+            val lastErrorLine = java.util.concurrent.atomic.AtomicReference<String?>(null)
+            // Drain stdout and stderr to prevent 64KB pipe deadlock and surface helper errors in logcat
+            Thread {
+                try {
+                    BufferedReader(InputStreamReader(process.inputStream)).useLines { lines ->
+                        lines.forEach { line ->
+                            Log.d(TAG, "[helper:${device.ipAddress}] $line")
+                            if (line.startsWith("ERROR:")) {
+                                lastErrorLine.set(line)
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }.apply { isDaemon = true; start() }
+
+            Thread {
+                try {
+                    BufferedReader(InputStreamReader(process.errorStream)).useLines { lines ->
+                        lines.forEach { line ->
+                            Log.e(TAG, "[helper-err:${device.ipAddress}] $line")
+                            lastErrorLine.set(line)
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }.apply { isDaemon = true; start() }
+
+            if (blockingMethod == com.vishal.harpy.core.utils.BlockingMethod.ARP_SPOOF) {
+                // Verify the continuous ARP spoof helper did not fail immediately
+                val exitedEarly = com.vishal.harpy.core.utils.ProcessUtils.waitFor(
+                    process, 500, java.util.concurrent.TimeUnit.MILLISECONDS
+                )
+                if (exitedEarly) {
+                    val reason = lastErrorLine.get() ?: "Helper exited immediately with code ${runCatching { process.exitValue() }.getOrNull()}"
+                    Log.e(TAG, "✗ ARP spoof helper exited early for ${device.ipAddress}: $reason")
+                    return@withContext NetworkResult.error(NetworkError.BlockDeviceError(Exception(reason)))
+                }
+            }
             
             blockingProcesses[device.ipAddress] = process
             
@@ -714,8 +754,9 @@ class NetworkMonitorRepositoryImpl(
                 val gatewayIp = getGatewayIp(activeIface)
                 val helperPath = NativeNetworkWrapper.getRootHelperPath(context)
                 
+                val libDir = context.applicationInfo.nativeLibraryDir
                 if (gatewayIp != null && helperPath != null) {
-                    val cmdUnblock = "chmod 755 $helperPath && $helperPath unblock $activeIface ${device.ipAddress} ${device.macAddress ?: "00:00:00:00:00:00"} $gatewayIp"
+                    val cmdUnblock = "chmod 755 $helperPath && LD_LIBRARY_PATH=$libDir $helperPath unblock $activeIface ${device.ipAddress} ${device.macAddress ?: "00:00:00:00:00:00"} $gatewayIp"
                     
                     val gMac = getGatewayMacInternal(activeIface, gatewayIp) ?: "ff:ff:ff:ff:ff:ff" 
                     
@@ -730,10 +771,12 @@ class NetworkMonitorRepositoryImpl(
                     restorer.waitFor()
                 }
 
-                // Try to kill the root process
+                // Kill only the helper process targeting this IP and remove any blackhole route
+                val escapedIp = device.ipAddress.replace(".", "\\.")
                 val killer = Runtime.getRuntime().exec("su")
                 val out = DataOutputStream(killer.outputStream)
-                out.writeBytes("pkill -f libharpy_root_helper.so\n")
+                out.writeBytes("pkill -f \"libharpy_root_helper\\.so block(_all)? .* ${escapedIp}([ ]|$)\" 2>/dev/null || true\n")
+                out.writeBytes("ip route del blackhole ${device.ipAddress} 2>/dev/null || true\n")
                 out.writeBytes("exit\n")
                 out.flush()
                 out.close()

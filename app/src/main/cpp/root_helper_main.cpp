@@ -267,10 +267,11 @@ int main(int argc, char* argv[]) {
             print_usage(argv[0]);
             return 1;
         }
+        const char* iface = argv[2];
         const char* target_ip = argv[3];
         int rate_kbps = (argc > 4) ? std::stoi(argv[4]) : 0;  // Rate in kbit/s, 0 = block completely
         
-        std::cout << "DEBUG: Blocking " << target_ip << " via traffic control (rate=" << rate_kbps << " kbit/s)" << std::endl;
+        std::cout << "DEBUG: Blocking " << target_ip << " on " << iface << " via traffic control (rate=" << rate_kbps << " kbit/s)" << std::endl;
         
         if (rate_kbps <= 0) {
             // Rate 0 = block completely, use blackhole route
@@ -298,17 +299,17 @@ int main(int argc, char* argv[]) {
             }
         } else {
             // Rate > 0 = rate limit using tc (traffic control)
-            std::cout << "DEBUG: Rate " << rate_kbps << " kbit/s - using tc for rate limiting" << std::endl;
+            std::cout << "DEBUG: Rate " << rate_kbps << " kbit/s - using tc on " << iface << " for rate limiting" << std::endl;
             
             // Use tc (traffic control) to rate limit
             // Create qdisc on root, then add filter for target IP
             char cmd[1024];
             snprintf(cmd, sizeof(cmd),
-                "tc qdisc add dev wlan0 root handle 1: htb default 10 2>/dev/null || true; "
-                "tc class add dev wlan0 parent 1: classid 1:1 htb rate %dkbit 2>/dev/null || true; "
-                "tc filter add dev wlan0 protocol ip parent 1: prio 1 u32 match ip dst %s flowid 1:1 2>/dev/null || true; "
+                "tc qdisc add dev %s root handle 1: htb default 10 2>/dev/null || true; "
+                "tc class add dev %s parent 1: classid 1:1 htb rate %dkbit 2>/dev/null || true; "
+                "tc filter add dev %s protocol ip parent 1: prio 1 u32 match ip dst %s flowid 1:1 2>/dev/null || true; "
                 "echo 'TC_DONE'",
-                rate_kbps, target_ip);
+                iface, iface, rate_kbps, iface, target_ip);
             
             FILE* fp = popen(cmd, "r");
             if (fp) {
