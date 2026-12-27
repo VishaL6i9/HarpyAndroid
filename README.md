@@ -175,6 +175,12 @@ List network adapters and run commands:
 3. Wait for the scan to complete.
 4. View discovered devices in the device list.
 
+**Choosing a Discovery Engine:**
+* Under **Settings > Advanced > Discovery Engine**, select:
+  * **Auto (Root → Shizuku)** *(default)*: Uses direct root wrapper when available; falls back to Shizuku only when unrooted.
+  * **Root Wrapper (su)**: Forces direct `su` + native helper only (disables Shizuku fallback).
+  * **Shizuku (Discovery Only)**: Forces Shizuku `UserService` for scanning and lookups even on rooted devices.
+
 ### Managing Devices
 
 **Block a device:**
