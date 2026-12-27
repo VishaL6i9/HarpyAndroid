@@ -239,71 +239,13 @@ Or build and install in one step:
 
 Harpy follows clean architecture guidelines and uses Product Flavors for build variants.
 
-```mermaid
-flowchart TB
-    subgraph UI["Presentation Layer (Jetpack Compose & Flavors)"]
-        Main["MainActivityCompose / HarpyApp"]
-        Flavors["Product Flavors (standard / ctos ThemeProvider)"]
-        NetUI["NetworkMonitorScreen"]
-        SpoofUI["DNSSpoofing / DHCPSpoofing / SpoofingManagement"]
-        IosUI["IosAttackScreen"]
-        PerfUI["PerformanceMonitor / ProcessList"]
-        SetUI["Settings / DeviceManagement / DetailedStatus"]
-    end
-
-    subgraph VM["ViewModels & State"]
-        NetVM["NetworkMonitorViewModel"]
-        SpoofVM["SpoofingManagementViewModel"]
-        IosVM["IosAttackViewModel"]
-        PerfVM["PerformanceMonitorViewModel"]
-        SessionMgr["SpoofingSessionManager / SettingsRepository"]
-    end
-
-    subgraph DATA["Repositories & Core Services"]
-        NetRepo["NetworkMonitorRepositoryImpl"]
-        SpoofRepo["DnsRepositoryImpl / DhcpRepositoryImpl"]
-        IosRepo["IosAttackRepositoryImpl"]
-        DevFilter["DeviceFilterRepositoryImpl / DeviceBlockingConfig"]
-        PerfMon["PerformanceMonitor & RootCommandExecutor"]
-        OUI["VendorLookup (assets/oui.txt)"]
-        NotifSvc["NotificationService / ServiceController"]
-    end
-
-    subgraph PRIV["Privileged Execution"]
-        ShizukuMgr["ShizukuManager"]
-        ShizukuSvc["ShizukuScannerService (AIDL UserService, UID 2000)"]
-        RootHelper["libharpy_root_helper.so (su, UID 0)"]
-        JNI["NativeNetworkOps / harpy_native (JNI)"]
-    end
-
-    subgraph CPP["Native C++ Core (app/src/main/cpp)"]
-        ArpScan["network_scan / arp_operations"]
-        DnsDhcp["dns_handler / dhcp_spoofing"]
-        IosCpp["ios_dhcp_void / icmp_redirect / tcp_rst_spoof"]
-    end
-
-    Flavors --> Main
-    Main --> NetUI & SpoofUI & IosUI & PerfUI & SetUI
-    NetUI & SetUI --> NetVM
-    SpoofUI --> SpoofVM
-    IosUI --> IosVM & NetVM
-    PerfUI --> PerfVM
-
-    NetVM --> NetRepo & SessionMgr
-    SpoofVM --> SpoofRepo & SessionMgr
-    IosVM --> IosRepo
-    PerfVM --> PerfMon
-
-    NetRepo --> DevFilter & OUI & RootHelper & ShizukuMgr
-    SpoofRepo --> RootHelper
-    IosRepo --> RootHelper
-    PerfMon --> NotifSvc
-    ShizukuMgr -->|"bindUserService"| ShizukuSvc
-    ShizukuSvc -->|"ping + ip neigh / /proc/net/arp"| OUI
-
-    RootHelper --> ArpScan & DnsDhcp & IosCpp
-    JNI --> ArpScan
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/harpy-architecture-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/harpy-architecture-light.svg" />
+    <img src="docs/images/harpy-architecture-light.svg" alt="HarpyAndroid Architecture Diagram" width="100%" />
+  </picture>
+</p>
 
 ### Build Architecture: Product Flavors
 
