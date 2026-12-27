@@ -32,8 +32,8 @@ Harpy is a network monitoring application that displays details and controls for
 HarpyAndroid supports full **Root Mode (UID 0)** and **Shizuku Discovery Mode (UID 2000)** (verified on Android 16.1 API 36 and Android 17.0 API 37 with Shizuku `v13.6.0`):
 
 ### Shizuku / ADB Shell Permissions (UID 2000)
-* **Supported**: Active parallel `ping` sweep followed by reading `ip neigh show` (with `/proc/net/arp` fallback) inside an AIDL `UserService` (`ShizukuScannerService`) for unmasked MAC discovery and OUI vendor lookup on Android 10 through Android 17.
-* **Supported**: `testPing` neighbor-table fallback when ICMP fails.
+* **Supported**: Active parallel `ping` sweep with a 120ms TCP port 80 wake probe, followed by reading `ip neigh show` (with `/proc/net/arp` fallback) inside an AIDL `UserService` (`ShizukuScannerService`) for unmasked MAC discovery and OUI vendor lookup on Android 10 through Android 17.
+* **Supported**: `getInterfaceMac` lookup for the active network interface and `testPing` neighbor-table fallback when ICMP fails.
 * **Blocked**: Opening raw sockets (`AF_PACKET`) to send custom ARP frames. This operation requires the `CAP_NET_RAW` Linux capability, which is not granted to the `shell` user.
 * **Blocked**: Binding to privileged UDP/TCP ports below 1024 (such as port 53 for DNS spoofing or port 67 for DHCP spoofing).
 
@@ -60,7 +60,7 @@ Because active network interception features rely on raw sockets and privileged 
 ### Network Control (Requires Root)
 * **Block/unblock devices** using three methods: ARP spoofing, blackhole routing, or traffic control.
 * **Per-Device Rate Limiting**: Bandwidth limits for specific devices using the Linux traffic control utility.
-* **Persistent blocking** across app restarts.
+* **Persistent blocking** across app restarts, with cleanup of lingering `blackhole` routes on unblock even when no active process is tracked.
 * **Bulk operations** to unblock all devices.
 * **Ping testing** to check device connectivity.
 * **Gateway blocking** to disconnect all devices on the subnet.
@@ -85,6 +85,7 @@ Because active network interception features rely on raw sockets and privileged 
 * **Stack-based navigation** with scroll state preservation.
 * **Form auto-fill** in spoofing dialogs with dropdown selectors.
 * **MAC deduplication** to prevent UI errors on complex networks.
+* **Predictive back gesture** support enabled via `android:enableOnBackInvokedCallback="true"`.
 * **Full API 24/25 Support**: Compatible process management using custom `ProcessUtils` for Android 7.x devices.
 
 ---
@@ -478,6 +479,14 @@ Contributions are welcome. Please submit a Pull Request.
 3. Commit your changes (`git commit -m 'Add amazing feature'`).
 4. Push to the branch (`git push origin feature/amazing-feature`).
 5. Open a Pull Request.
+
+### Running Tests
+
+Run unit tests for both flavors (covers `ShizukuScannerService` parsing/validation, `AppSettings`, and `NetworkError`):
+
+```bash
+./gradlew testStandardDebugUnitTest testCtosDebugUnitTest
+```
 
 ### Code Style
 
