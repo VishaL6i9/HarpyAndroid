@@ -29,6 +29,7 @@ class SettingsRepository @Inject constructor(
         private const val KEY_ENABLE_WHITELIST = "enable_whitelist"
         private const val KEY_BLOCKING_METHOD = "blocking_method"
         private const val KEY_TRAFFIC_CONTROL_RATE = "traffic_control_rate_kbps"
+        private const val KEY_PRIVILEGE_ENGINE = "privilege_engine"
     }
 
     private val sharedPreferences: SharedPreferences =
@@ -52,7 +53,15 @@ class SettingsRepository @Inject constructor(
             } catch (e: Exception) {
                 BlockingMethod.ARP_SPOOF
             },
-            trafficControlRateKbps = sharedPreferences.getInt(KEY_TRAFFIC_CONTROL_RATE, 0)
+            trafficControlRateKbps = sharedPreferences.getInt(KEY_TRAFFIC_CONTROL_RATE, 0),
+            privilegeEngine = try {
+                PrivilegeEngine.valueOf(
+                    sharedPreferences.getString(KEY_PRIVILEGE_ENGINE, PrivilegeEngine.AUTO.name)
+                        ?: PrivilegeEngine.AUTO.name
+                )
+            } catch (e: Exception) {
+                PrivilegeEngine.AUTO
+            }
         )
     }
 
@@ -121,5 +130,11 @@ class SettingsRepository @Inject constructor(
 
     fun getTrafficControlRate(): Int {
         return sharedPreferences.getInt(KEY_TRAFFIC_CONTROL_RATE, 0)
+    }
+
+    suspend fun updatePrivilegeEngine(engine: PrivilegeEngine) = withContext(Dispatchers.IO) {
+        sharedPreferences.edit().putString(KEY_PRIVILEGE_ENGINE, engine.name).apply()
+        _settings.value = _settings.value.copy(privilegeEngine = engine)
+        Log.d(TAG, "Privilege engine updated to: ${engine.name}")
     }
 }
