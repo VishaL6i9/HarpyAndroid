@@ -1,12 +1,23 @@
-# HarpyAndroid
+<p align="center">
+  <img src="docs/images/harpy-banner.jpg" alt="HarpyAndroid — Android Network Monitor" width="100%" />
+</p>
 
-A network monitoring and management tool for Android, built with Jetpack Compose.
+<h1 align="center">
+  <img src="docs/images/harpy-icon.jpg" alt="HarpyAndroid logo" width="32" align="absmiddle" />
+  HarpyAndroid
+</h1>
 
-[![Android](https://img.shields.io/badge/Platform-Android-green.svg)](https://developer.android.com/)
-[![Kotlin](https://img.shields.io/badge/Kotlin-1.9.22-blue.svg)](https://kotlinlang.org/)
-[![Compose](https://img.shields.io/badge/Jetpack%20Compose-2024.02-brightgreen.svg)](https://developer.android.com/jetpack/compose)
-[![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.15.0--beta-blue.svg)](RELEASE_NOTES_0.15.0.md)
+<p align="center">
+  A network monitoring and management tool for Android, built with Jetpack Compose.
+</p>
+
+<p align="center">
+  <a href="https://developer.android.com/"><img src="https://img.shields.io/badge/Platform-Android-green.svg" alt="Platform" /></a>
+  <a href="https://kotlinlang.org/"><img src="https://img.shields.io/badge/Kotlin-2.1.0-blue.svg" alt="Kotlin" /></a>
+  <a href="https://developer.android.com/jetpack/compose"><img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-brightgreen.svg" alt="Jetpack Compose" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License" /></a>
+  <a href="RELEASE_NOTES_0.15.0.md"><img src="https://img.shields.io/badge/Version-0.15.0--beta-blue.svg" alt="Version" /></a>
+</p>
 
 ## Overview
 
@@ -139,25 +150,6 @@ Or build and install in one step:
 ./gradlew installCtosDebug
 ```
 
-#### Windows 11 CLI Build (`harpy.exe`)
-
-Harpy's C++ networking engine also builds as a standalone Windows 11 x64 executable (`build/windows-x64/harpy.exe`).
-
-**Windows Requirements:**
-* Build: Visual Studio 2022 Build Tools (MSVC), CMake 3.22+, and Ninja. No Npcap SDK is required at compile time (`wpcap.dll` is loaded dynamically).
-* Runtime: [Npcap](https://npcap.com/) installed (`C:\Windows\System32\Npcap\wpcap.dll`) and an elevated Administrator shell for raw packet injection and ports 53/67.
-
-Build `harpy.exe` via Gradle:
-```powershell
-.\gradlew.bat assembleWindowsExe
-```
-
-List network adapters and run commands:
-```powershell
-.\build\windows-x64\harpy.exe interfaces
-.\build\windows-x64\harpy.exe scan "Wi-Fi" 192.168.1.0 10
-```
-
 #### First Launch
 
 1. Grant the requested application permissions.
@@ -245,6 +237,17 @@ List network adapters and run commands:
 ## Architecture
 
 Harpy follows clean architecture guidelines and uses Product Flavors for build variants.
+
+```mermaid
+flowchart TD
+    UI["Compose UI (standard / ctos)"] --> VM["NetworkMonitorViewModel"]
+    VM --> Engine{"Discovery Engine"}
+    Engine -->|"Root (UID 0) / AUTO"| RootHelper["libharpy_root_helper.so (C++ AF_PACKET)"]
+    Engine -->|"Shizuku (UID 2000) / Fallback"| Shizuku["ShizukuScannerService (AIDL UserService)"]
+    Shizuku --> Neigh["ping sweep + ip neigh / /proc/net/arp"]
+    RootHelper --> OUI["VendorLookup (assets/oui.txt)"]
+    Neigh --> OUI
+```
 
 ### Build Architecture: Product Flavors
 
@@ -383,15 +386,14 @@ Harpy uses a combination of techniques for network operations:
 
 ### Privileged Helper Binary
 
-For process separation and stability, privileged operations on Android are executed by a separate helper binary (`libharpy_root_helper.so`). On Windows 11, the same C++ engine compiles to `harpy.exe` using Winsock2, the Windows IP Helper API (`iphlpapi`), and dynamic Npcap (`wpcap.dll`) loading via `app/src/main/cpp/platform/`.
+For process separation and stability, privileged operations are executed by a separate helper binary (`libharpy_root_helper.so`).
 
 The helper supports these commands:
-* `interfaces` (Windows): List available network adapters, IPs, MACs, and Npcap device paths.
 * `scan`: Network device discovery.
 * `mac`: MAC address resolution.
 * `block`: Device blocking via ARP spoofing.
-* `block_iptables_drop` (Linux/Android only): Device blocking via blackhole route (`ip route`).
-* `block_traffic_control` (Linux/Android only): Device rate limiting or blocking via `tc`.
+* `block_iptables_drop`: Device blocking via blackhole route (`ip route`).
+* `block_traffic_control`: Device rate limiting or blocking via `tc`.
 * `unblock`: Device unblocking.
 * `dns_spoof`: DNS query interception.
 * `dhcp_spoof`: DHCP request interception.
@@ -449,11 +451,6 @@ Contributions are welcome. Please submit a Pull Request.
 * Verify the target device is on the same local network and the helper binary is installed.
 * Check logcat for `[helper:<ip>]` and `[helper-err:<ip>]` lines for root helper output and errors.
 
-### Windows `harpy.exe` fails to load `wpcap.dll` or bind ports
-* Verify [Npcap](https://npcap.com/) is installed (`C:\Windows\System32\Npcap\wpcap.dll` and `Packet.dll` present) and the `npcap` service is running.
-* Run `harpy.exe` from an elevated Administrator PowerShell when binding UDP ports 53/67 or performing Layer 2 capture and injection.
-* Run `.\build\windows-x64\harpy.exe interfaces` to confirm the exact adapter name (for example `"Wi-Fi"`) before running `scan` or `block`.
-
 ### Build errors
 ```bash
 # Clean and rebuild
@@ -466,3 +463,10 @@ Contributions are welcome. Please submit a Pull Request.
 ## License
 
 This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
+
+---
+
+## Contact
+
+* **Email:** vishalkandakatla@gmail.com
+* **Discord:** vishal619
