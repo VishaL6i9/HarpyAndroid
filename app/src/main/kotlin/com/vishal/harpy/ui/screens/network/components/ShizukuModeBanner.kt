@@ -12,17 +12,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.vishal.harpy.core.shizuku.ShizukuState
+import com.vishal.harpy.core.utils.PrivilegeEngine
 
 @Composable
 fun ShizukuModeBanner(
     isRooted: Boolean,
+    privilegeEngine: PrivilegeEngine,
     shizukuState: ShizukuState,
     shizukuError: String?,
     onGrantPermissionClick: () -> Unit,
     onRefreshClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    if (isRooted) return
+    // Hide when Root Wrapper is forced, or in Auto mode on a rooted device (root stays primary)
+    if (privilegeEngine == PrivilegeEngine.ROOT_WRAPPER) return
+    if (privilegeEngine == PrivilegeEngine.AUTO && isRooted) return
 
     val (icon, title, body, containerColor, contentColor) = when (shizukuState) {
         ShizukuState.READY -> BannerVisuals(
@@ -46,7 +50,16 @@ fun ShizukuModeBanner(
             containerColor = MaterialTheme.colorScheme.errorContainer,
             contentColor = MaterialTheme.colorScheme.onErrorContainer
         )
-        ShizukuState.UNAVAILABLE -> return
+        ShizukuState.UNAVAILABLE -> {
+            if (privilegeEngine != PrivilegeEngine.SHIZUKU) return
+            BannerVisuals(
+                icon = Icons.Default.Info,
+                title = "Shizuku Not Running",
+                body = "Shizuku engine is selected. Start Shizuku (v13.6.0+ recommended on Android 16/17) or switch to Auto / Root Wrapper in Settings.",
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 
     Card(

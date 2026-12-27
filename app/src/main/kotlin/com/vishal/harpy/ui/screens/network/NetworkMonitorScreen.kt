@@ -105,9 +105,10 @@ fun NetworkMonitorScreen(
                     )
                 }
 
-                // Shizuku discovery-only mode indicator (when not rooted)
+                // Shizuku discovery-only mode indicator (respects PrivilegeEngine preference)
                 ShizukuModeBanner(
                     isRooted = isRooted,
+                    privilegeEngine = appSettings.privilegeEngine,
                     shizukuState = shizukuState,
                     shizukuError = shizukuError,
                     onGrantPermissionClick = { viewModel.requestShizukuPermission() },

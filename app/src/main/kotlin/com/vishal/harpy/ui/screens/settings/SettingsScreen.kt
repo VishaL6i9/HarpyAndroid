@@ -52,6 +52,7 @@ fun SettingsScreen(
     var showWhitelistDialog by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
     var showTrafficControlRateDialog by remember { mutableStateOf(false) }
+    var showPrivilegeEngineDialog by remember { mutableStateOf(false) }
 
     val settings by viewModel.appSettings.collectAsStateWithLifecycle()
 
@@ -92,6 +93,7 @@ fun SettingsScreen(
             onShowInterfaceSettings = { showInterfaceSettingsDialog = true },
             onShowLogging = { showLoggingDialog = true },
             onShowRootHelper = { showRootHelperDialog = true },
+            onShowPrivilegeEngine = { showPrivilegeEngineDialog = true },
             onShowUnblockAll = { showUnblockAllDialog = true },
             onShowDnsSettings = { showDnsSettingsDialog = true },
             onShowDhcpSettings = { showDhcpSettingsDialog = true },
@@ -159,6 +161,17 @@ fun SettingsScreen(
     if (showRootHelperDialog) {
         RootHelperDialog(
             onDismiss = { showRootHelperDialog = false }
+        )
+    }
+
+    if (showPrivilegeEngineDialog) {
+        PrivilegeEngineDialog(
+            currentEngine = settings.privilegeEngine,
+            onSelect = { selected ->
+                viewModel.updatePrivilegeEngine(selected)
+                showPrivilegeEngineDialog = false
+            },
+            onDismiss = { showPrivilegeEngineDialog = false }
         )
     }
 
@@ -260,6 +273,7 @@ private fun SettingsContent(
     onShowInterfaceSettings: () -> Unit,
     onShowLogging: () -> Unit,
     onShowRootHelper: () -> Unit,
+    onShowPrivilegeEngine: () -> Unit,
     onShowUnblockAll: () -> Unit,
     onShowDnsSettings: () -> Unit,
     onShowDhcpSettings: () -> Unit,
@@ -459,6 +473,15 @@ private fun SettingsContent(
                     
                     SettingsDivider()
                     
+                    SettingsItem(
+                        title = "Discovery Engine",
+                        summary = "Choose Auto (Root → Shizuku), Root Wrapper, or Shizuku (Current: ${settings.privilegeEngine.displayName})",
+                        icon = Icons.Outlined.SettingsEthernet,
+                        onClick = onShowPrivilegeEngine
+                    )
+
+                    SettingsDivider()
+
                     SettingsItem(
                         title = "Root Helper",
                         summary = "Configure root helper binary settings",
@@ -1153,6 +1176,53 @@ fun TrafficControlRateDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+private fun PrivilegeEngineDialog(
+    currentEngine: com.vishal.harpy.core.utils.PrivilegeEngine,
+    onSelect: (com.vishal.harpy.core.utils.PrivilegeEngine) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Discovery Engine") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.vishal.harpy.core.utils.PrivilegeEngine.entries.forEach { engine ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(engine) }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = engine == currentEngine,
+                            onClick = { onSelect(engine) }
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                text = engine.displayName,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = engine.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
             }
         }
     )

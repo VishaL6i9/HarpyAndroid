@@ -53,17 +53,43 @@ class NetworkMonitorRepositoryImpl(
         try {
             LogUtils.d(TAG, "Scanning network for connected devices on interface: ${interfaceName ?: "active"}")
 
-            val isRootedResult = isDeviceRooted()
-            if (isRootedResult is NetworkResult.Success && isRootedResult.data) {
-                val devices = scanNetworkWithRoot(interfaceName)
-                NetworkResult.success(devices)
-            } else if (shizukuManager.isReady()) {
-                LogUtils.d(TAG, "Device is not rooted; scanning via Shizuku discovery mode.")
-                val devices = scanNetworkWithShizuku(interfaceName)
-                NetworkResult.success(devices)
-            } else {
-                LogUtils.w(TAG, "Neither root nor Shizuku is available. Limited functionality available.")
-                NetworkResult.success(emptyList())
+            val engine = settingsRepository.settings.value.privilegeEngine
+            LogUtils.d(TAG, "Scanning network using engine preference: $engine")
+
+            when (engine) {
+                com.vishal.harpy.core.utils.PrivilegeEngine.SHIZUKU -> {
+                    if (shizukuManager.isReady()) {
+                        val devices = scanNetworkWithShizuku(interfaceName)
+                        NetworkResult.success(devices)
+                    } else {
+                        LogUtils.w(TAG, "Shizuku engine selected, but Shizuku is not ready.")
+                        NetworkResult.success(emptyList())
+                    }
+                }
+                com.vishal.harpy.core.utils.PrivilegeEngine.ROOT_WRAPPER -> {
+                    val isRootedResult = isDeviceRooted()
+                    if (isRootedResult is NetworkResult.Success && isRootedResult.data) {
+                        val devices = scanNetworkWithRoot(interfaceName)
+                        NetworkResult.success(devices)
+                    } else {
+                        LogUtils.w(TAG, "Root wrapper engine selected, but device is not rooted.")
+                        NetworkResult.success(emptyList())
+                    }
+                }
+                com.vishal.harpy.core.utils.PrivilegeEngine.AUTO -> {
+                    val isRootedResult = isDeviceRooted()
+                    if (isRootedResult is NetworkResult.Success && isRootedResult.data) {
+                        val devices = scanNetworkWithRoot(interfaceName)
+                        NetworkResult.success(devices)
+                    } else if (shizukuManager.isReady()) {
+                        LogUtils.d(TAG, "Device is not rooted; falling back to Shizuku discovery mode.")
+                        val devices = scanNetworkWithShizuku(interfaceName)
+                        NetworkResult.success(devices)
+                    } else {
+                        LogUtils.w(TAG, "Neither root nor Shizuku is available. Limited functionality available.")
+                        NetworkResult.success(emptyList())
+                    }
+                }
             }
         } catch (e: Exception) {
             LogUtils.e(TAG, "Error scanning network: ${e.message}", e)
@@ -1087,18 +1113,25 @@ class NetworkMonitorRepositoryImpl(
             // If ping fails, check ARP table as a fallback (some devices block ICMP but are active)
             Log.d(TAG, "Ping failed for ${device.ipAddress} (exit $exitCode), checking ARP table...")
 
+            val engine = settingsRepository.settings.value.privilegeEngine
             val isRootedResult = isDeviceRooted()
-            val line: String? = if (isRootedResult is NetworkResult.Success && isRootedResult.data) {
+            val isRooted = isRootedResult is NetworkResult.Success && isRootedResult.data
+            val useShizuku = when (engine) {
+                com.vishal.harpy.core.utils.PrivilegeEngine.SHIZUKU -> shizukuManager.isReady()
+                com.vishal.harpy.core.utils.PrivilegeEngine.ROOT_WRAPPER -> false
+                com.vishal.harpy.core.utils.PrivilegeEngine.AUTO -> !isRooted && shizukuManager.isReady()
+            }
+            val line: String? = if (useShizuku) {
+                val service = shizukuManager.getScannerService()
+                val table = runCatching { service?.getNeighborTable(null) }.getOrNull().orEmpty()
+                table.lineSequence().firstOrNull { it.trim().startsWith("${device.ipAddress} ") }
+            } else if (isRooted && engine != com.vishal.harpy.core.utils.PrivilegeEngine.SHIZUKU) {
                 val arpProcess = Runtime.getRuntime().exec("su -c \"ip neigh show ${device.ipAddress}\"")
                 val reader = BufferedReader(InputStreamReader(arpProcess.inputStream))
                 val outLine = reader.readLine()
                 reader.close()
                 arpProcess.waitFor()
                 outLine
-            } else if (shizukuManager.isReady()) {
-                val service = shizukuManager.getScannerService()
-                val table = runCatching { service?.getNeighborTable(null) }.getOrNull().orEmpty()
-                table.lineSequence().firstOrNull { it.trim().startsWith("${device.ipAddress} ") }
             } else {
                 null
             }

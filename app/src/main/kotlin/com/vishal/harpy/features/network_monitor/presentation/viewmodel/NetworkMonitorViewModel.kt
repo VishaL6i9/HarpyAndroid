@@ -42,6 +42,7 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 import com.vishal.harpy.core.utils.SettingsRepository
 import com.vishal.harpy.core.utils.AppSettings
+import com.vishal.harpy.core.utils.PrivilegeEngine
 import com.vishal.harpy.core.shizuku.ShizukuManager
 import com.vishal.harpy.core.shizuku.ShizukuState
 
@@ -86,6 +87,15 @@ class NetworkMonitorViewModel @Inject constructor(
 
     fun refreshShizukuState() {
         shizukuManager.refreshState()
+    }
+
+    fun updatePrivilegeEngine(engine: PrivilegeEngine) {
+        viewModelScope.launch {
+            settingsRepository.updatePrivilegeEngine(engine)
+            if (engine == PrivilegeEngine.SHIZUKU) {
+                shizukuManager.refreshState()
+            }
+        }
     }
 
     private val devicePreferenceRepository = DevicePreferenceRepository(context)
@@ -287,15 +297,37 @@ class NetworkMonitorViewModel @Inject constructor(
     }
 
     fun scanNetwork() {
-        val canUseShizuku = !_isRooted.value && shizukuManager.isReady()
-        if (!_isRooted.value && !canUseShizuku) {
-            _error.value = when (shizukuManager.state.value) {
-                ShizukuState.PERMISSION_REQUIRED -> "Grant Shizuku permission to scan without root."
-                ShizukuState.ERROR -> shizukuManager.lastError.value
-                    ?: "Shizuku error. On Android 16/17, ensure Shizuku v13.6.0+ is running."
-                else -> "Root access or Shizuku is required to scan the network."
+        val engine = appSettings.value.privilegeEngine
+        val shizukuReady = shizukuManager.isReady()
+        when (engine) {
+            PrivilegeEngine.ROOT_WRAPPER -> {
+                if (!_isRooted.value) {
+                    _error.value = "Root Wrapper engine is selected, but device is not rooted."
+                    return
+                }
             }
-            return
+            PrivilegeEngine.SHIZUKU -> {
+                if (!shizukuReady) {
+                    _error.value = when (shizukuManager.state.value) {
+                        ShizukuState.PERMISSION_REQUIRED -> "Grant Shizuku permission to scan with Shizuku engine."
+                        ShizukuState.ERROR -> shizukuManager.lastError.value
+                            ?: "Shizuku error. On Android 16/17, ensure Shizuku v13.6.0+ is running."
+                        else -> "Shizuku engine is selected, but Shizuku is not running."
+                    }
+                    return
+                }
+            }
+            PrivilegeEngine.AUTO -> {
+                if (!_isRooted.value && !shizukuReady) {
+                    _error.value = when (shizukuManager.state.value) {
+                        ShizukuState.PERMISSION_REQUIRED -> "Grant Shizuku permission to scan without root."
+                        ShizukuState.ERROR -> shizukuManager.lastError.value
+                            ?: "Shizuku error. On Android 16/17, ensure Shizuku v13.6.0+ is running."
+                        else -> "Root access or Shizuku is required to scan the network."
+                    }
+                    return
+                }
+            }
         }
 
         viewModelScope.launch {
