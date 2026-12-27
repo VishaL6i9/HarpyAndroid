@@ -2,6 +2,8 @@ package com.vishal.harpy.core.shizuku
 
 import com.vishal.harpy.shizuku.IShizukuScannerService
 import java.io.File
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -9,13 +11,14 @@ import kotlin.system.exitProcess
 
 /**
  * Shizuku UserService running with ADB shell (UID 2000) privileges.
- * Uses only standard Linux binaries (ping, ip neigh) and /proc/net/arp —
+ * Uses only standard Linux binaries (ping, ip neigh, ip link) and /proc/net/arp —
  * no hidden Android framework calls, avoiding API 37 signature breaks.
  */
 class ShizukuScannerService : IShizukuScannerService.Stub() {
 
     companion object {
         private const val SWEEP_THREADS = 32
+        private const val TCP_WAKE_TIMEOUT_MS = 120
         private val IPV4_PREFIX_REGEX = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""")
         private val IPV4_REGEX = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""")
         private val IFACE_REGEX = Regex("""^[a-zA-Z0-9._-]+$""")
@@ -23,6 +26,85 @@ class ShizukuScannerService : IShizukuScannerService.Stub() {
         private val WHITESPACE_REGEX = Regex("""\s+""")
         private const val ZERO_MAC = "00:00:00:00:00:00"
         private const val BROADCAST_MAC = "ff:ff:ff:ff:ff:ff"
+
+        internal fun parseNeighborTable(
+            output: String,
+            subnetPrefix: String,
+            out: MutableMap<String, String>
+        ) {
+            output.lineSequence().forEach { line ->
+                val trimmed = line.trim()
+                if (trimmed.isEmpty()) return@forEach
+                val parts = trimmed.split(WHITESPACE_REGEX)
+                if (parts.isEmpty()) return@forEach
+
+                val ip = parts[0]
+                if (!ip.startsWith("$subnetPrefix.")) return@forEach
+                if (!isValidIpv4(ip)) return@forEach
+
+                val lladdrIdx = parts.indexOf("lladdr")
+                if (lladdrIdx == -1 || lladdrIdx + 1 >= parts.size) return@forEach
+
+                val mac = parts[lladdrIdx + 1].lowercase()
+                if (!isValidMac(mac)) return@forEach
+
+                out.putIfAbsent(ip, mac)
+            }
+        }
+
+        internal fun parseProcNetArp(
+            output: String,
+            subnetPrefix: String,
+            out: MutableMap<String, String>
+        ) {
+            output.lineSequence().drop(1).forEach { line ->
+                val parts = line.trim().split(WHITESPACE_REGEX)
+                if (parts.size < 4) return@forEach
+
+                val ip = parts[0]
+                val mac = parts[3].lowercase()
+                if (!ip.startsWith("$subnetPrefix.")) return@forEach
+                if (!isValidIpv4(ip)) return@forEach
+                if (!isValidMac(mac)) return@forEach
+
+                out.putIfAbsent(ip, mac)
+            }
+        }
+
+        internal fun parseInterfaceMac(output: String): String {
+            val match = MAC_REGEX.find(output) ?: return ""
+            val mac = match.value.lowercase()
+            return if (isValidMac(mac)) mac else ""
+        }
+
+        internal fun isValidMac(mac: String): Boolean {
+            return MAC_REGEX.matches(mac) && mac != ZERO_MAC && mac != BROADCAST_MAC
+        }
+
+        internal fun isValidIpv4(ip: String): Boolean {
+            val match = IPV4_REGEX.matchEntire(ip) ?: return false
+            return match.groupValues.drop(1).all { (it.toIntOrNull() ?: -1) in 0..255 }
+        }
+
+        internal fun sanitizePrefix(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            val base = raw.trim()
+            val trimmed = if (base.count { it == '.' } == 3 && base.endsWith(".0")) {
+                base.removeSuffix(".0")
+            } else {
+                base
+            }
+            val match = IPV4_PREFIX_REGEX.matchEntire(trimmed) ?: return null
+            val octets = match.groupValues.drop(1).mapNotNull { it.toIntOrNull() }
+            if (octets.size != 3 || octets.any { it !in 0..255 }) return null
+            return octets.joinToString(".")
+        }
+
+        internal fun sanitizeInterface(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            val trimmed = raw.trim()
+            return trimmed.takeIf { IFACE_REGEX.matches(it) }
+        }
     }
 
     override fun destroy() {
@@ -34,14 +116,17 @@ class ShizukuScannerService : IShizukuScannerService.Stub() {
         val safeIface = sanitizeInterface(interfaceName)
         val effectiveTimeout = timeoutSeconds.coerceIn(2, 30)
 
-        // 1. Active parallel ping sweep to populate kernel neighbor cache (catches sleeping/quiet hosts)
+        // 1. Active parallel ping sweep (+ lightweight TCP wake probe if ICMP is silent)
         val executor = Executors.newFixedThreadPool(SWEEP_THREADS)
         val discovered = ConcurrentHashMap<String, String>()
         try {
             for (host in 1..254) {
                 val targetIp = "$safePrefix.$host"
                 executor.submit {
-                    runPing(targetIp, waitSeconds = 1)
+                    val alive = runPing(targetIp, waitSeconds = 1)
+                    if (!alive) {
+                        tcpWakeProbe(targetIp, port = 80, timeoutMs = TCP_WAKE_TIMEOUT_MS)
+                    }
                 }
             }
             executor.shutdown()
@@ -63,7 +148,6 @@ class ShizukuScannerService : IShizukuScannerService.Stub() {
         val rawTable = getNeighborTable(safeIface)
         parseNeighborTable(rawTable, safePrefix, discovered)
 
-        // Also pull /proc/net/arp as a secondary source if readable
         val procArp = readProcNetArp()
         if (procArp.isNotBlank()) {
             parseProcNetArp(procArp, safePrefix, discovered)
@@ -90,8 +174,20 @@ class ShizukuScannerService : IShizukuScannerService.Stub() {
     }
 
     override fun pingHost(ipAddress: String?): Boolean {
-        val safeIp = ipAddress?.takeIf { IPV4_REGEX.matches(it) } ?: return false
+        val safeIp = ipAddress?.takeIf { isValidIpv4(it) } ?: return false
         return runPing(safeIp, waitSeconds = 1)
+    }
+
+    override fun getInterfaceMac(interfaceName: String?): String {
+        val safeIface = sanitizeInterface(interfaceName) ?: return ""
+        val sysfsMac = runCatching {
+            val file = File("/sys/class/net/$safeIface/address")
+            if (file.exists() && file.canRead()) file.readText() else ""
+        }.getOrDefault("")
+        parseInterfaceMac(sysfsMac).takeIf { it.isNotEmpty() }?.let { return it }
+
+        val linkOut = runCommand(listOf("ip", "link", "show", safeIface), timeoutSeconds = 3)
+        return parseInterfaceMac(linkOut)
     }
 
     private fun runPing(ip: String, waitSeconds: Int): Boolean {
@@ -107,6 +203,16 @@ class ShizukuScannerService : IShizukuScannerService.Stub() {
             process.exitValue() == 0
         } catch (_: Exception) {
             false
+        }
+    }
+
+    private fun tcpWakeProbe(ip: String, port: Int, timeoutMs: Int) {
+        try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(ip, port), timeoutMs)
+            }
+        } catch (_: Exception) {
+            // Connection refused/timed out still triggers an ARP lookup in the kernel cache.
         }
     }
 
@@ -137,60 +243,5 @@ class ShizukuScannerService : IShizukuScannerService.Stub() {
         } catch (_: Exception) {
             ""
         }
-    }
-
-    private fun parseNeighborTable(output: String, subnetPrefix: String, out: ConcurrentHashMap<String, String>) {
-        output.lineSequence().forEach { line ->
-            val trimmed = line.trim()
-            if (trimmed.isEmpty()) return@forEach
-            val parts = trimmed.split(WHITESPACE_REGEX)
-            if (parts.isEmpty()) return@forEach
-
-            val ip = parts[0]
-            if (!ip.startsWith("$subnetPrefix.")) return@forEach
-            if (!IPV4_REGEX.matches(ip)) return@forEach
-
-            val lladdrIdx = parts.indexOf("lladdr")
-            if (lladdrIdx == -1 || lladdrIdx + 1 >= parts.size) return@forEach
-
-            val mac = parts[lladdrIdx + 1].lowercase()
-            if (!isValidMac(mac)) return@forEach
-
-            out.putIfAbsent(ip, mac)
-        }
-    }
-
-    private fun parseProcNetArp(output: String, subnetPrefix: String, out: ConcurrentHashMap<String, String>) {
-        output.lineSequence().drop(1).forEach { line ->
-            val parts = line.trim().split(WHITESPACE_REGEX)
-            if (parts.size < 4) return@forEach
-
-            val ip = parts[0]
-            val mac = parts[3].lowercase()
-            if (!ip.startsWith("$subnetPrefix.")) return@forEach
-            if (!IPV4_REGEX.matches(ip)) return@forEach
-            if (!isValidMac(mac)) return@forEach
-
-            out.putIfAbsent(ip, mac)
-        }
-    }
-
-    private fun isValidMac(mac: String): Boolean {
-        return MAC_REGEX.matches(mac) && mac != ZERO_MAC && mac != BROADCAST_MAC
-    }
-
-    private fun sanitizePrefix(raw: String?): String? {
-        if (raw.isNullOrBlank()) return null
-        val trimmed = raw.trim().removeSuffix(".0")
-        val match = IPV4_PREFIX_REGEX.matchEntire(trimmed) ?: return null
-        val octets = match.groupValues.drop(1).mapNotNull { it.toIntOrNull() }
-        if (octets.size != 3 || octets.any { it !in 0..255 }) return null
-        return octets.joinToString(".")
-    }
-
-    private fun sanitizeInterface(raw: String?): String? {
-        if (raw.isNullOrBlank()) return null
-        val trimmed = raw.trim()
-        return trimmed.takeIf { IFACE_REGEX.matches(it) }
     }
 }

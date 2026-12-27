@@ -23,4 +23,10 @@ interface IShizukuScannerService {
      * Sends a single ICMP ping via system ping binary.
      */
     boolean pingHost(String ipAddress) = 3;
+
+    /**
+     * Reads the MAC address for the given network interface via sysfs or ip link.
+     * Returns lowercase MAC string or empty string if unavailable.
+     */
+    String getInterfaceMac(String interfaceName) = 4;
 }

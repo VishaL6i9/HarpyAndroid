@@ -210,6 +210,7 @@ class NetworkMonitorRepositoryImpl(
             ""
         }
 
+        val ourMac = runCatching { service.getInterfaceMac(activeIface) }.getOrNull().orEmpty()
         val seenMacs = mutableSetOf<String>()
         rawOutput.lineSequence().forEach { line ->
             val parts = line.trim().split("|")
@@ -221,12 +222,16 @@ class NetworkMonitorRepositoryImpl(
                 }
             }
         }
+        // Ensure our own device card appears with real MAC even if omitted by neighbor table
+        if (!ourIp.isNullOrEmpty() && ourMac.isNotEmpty() && seenMacs.add(ourMac)) {
+            addDeviceToList(devices, ourIp, ourMac, activeIface, null, ourIp, gatewayIp)
+        }
 
         LogUtils.d(TAG, "Shizuku scan complete. Found ${devices.size} devices")
         return devices
     }
 
-    private fun deriveSubnetPrefix(ourIp: String?, gatewayIp: String?): String? {
+    internal fun deriveSubnetPrefix(ourIp: String?, gatewayIp: String?): String? {
         val candidate = listOfNotNull(gatewayIp, ourIp).firstOrNull { ip ->
             val parts = ip.split(".")
             parts.size == 4 && parts.all { it.toIntOrNull() in 0..255 }
@@ -810,6 +815,18 @@ class NetworkMonitorRepositoryImpl(
                 
                 process.destroy()
                 Log.i(TAG, "Blocking stopped for ${device.ipAddress}")
+            } else {
+                // App may have restarted: still attempt to clear any lingering blackhole route
+                val isRootedResult = isDeviceRooted()
+                if (isRootedResult is NetworkResult.Success && isRootedResult.data) {
+                    val killer = Runtime.getRuntime().exec("su")
+                    val out = DataOutputStream(killer.outputStream)
+                    out.writeBytes("ip route del blackhole ${device.ipAddress} 2>/dev/null || true\n")
+                    out.writeBytes("exit\n")
+                    out.flush()
+                    out.close()
+                    killer.waitFor()
+                }
             }
             NetworkResult.success(true)
         } catch (e: Exception) {
